@@ -319,83 +319,92 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         return ConversationHandler.END
 
-    # ── Place the order ────────────────────────────────────────────────────────
-    order_data = context.user_data["order"]
+    # ── Final safety checks (re-validate at commit time) ──────────────────────
     user = query.from_user
+
+    if not db.is_kitchen_open():
+        context.user_data.pop("order", None)
+        await query.edit_message_text(
+            "🚫 *Sorry!* The kitchen closed while you were ordering.\n"
+            "Please try again later.",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        return ConversationHandler.END
+
+    if db.count_active_orders(user.id) >= MAX_ACTIVE_ORDERS_PER_USER:
+        context.user_data.pop("order", None)
+        await query.edit_message_text(
+            "⚠️ You already have an active order.\n"
+            "Wait until it's delivered before placing a new one."
+        )
+        return ConversationHandler.END
+
+    # ── Place the order ────────────────────────────────────────────────────────
+    order_data = context.user_data.get("order")
+    if not order_data:
+        await query.edit_message_text("Something went wrong. Please /start again.")
+        return ConversationHandler.END
+
     item = order_data["item"]
 
-    order_id = db.create_order(
-        user_id     = user.id,
-        item_key    = order_data["item_key"],
-        item_name   = item["name"],
-        quantity    = order_data["qty"],
-        price_each  = item["price"],
-        room_number = order_data["room"],
-        special_note= order_data.get("note", ""),
-    )
+    try:
+        order_id = db.create_order(
+            user_id      = user.id,
+            item_key     = order_data["item_key"],
+            item_name    = item["name"],
+            quantity     = order_data["qty"],
+            price_each   = item["price"],
+            room_number  = order_data["room"],
+            special_note = order_data.get("note", ""),
+        )
+    except Exception as e:
+        logger.error("Failed to create order for user %s: %s", user.id, e)
+        await query.edit_message_text(
+            "⚠️ Something went wrong placing your order. Please try again with /start."
+        )
+        context.user_data.pop("order", None)
+        return ConversationHandler.END
 
     # ── Notify admin ───────────────────────────────────────────────────────────
     from config import ADMIN_ID
+
     order_row = db.get_order(order_id)
 
-    # Build a fake Row-like object that has username/first_name/last_name
-    class _OrderWithUser:
-        def __getitem__(self, key):
-            try:
-                return order_row[key]
-            except IndexError:
-                return None
-        def get(self, key, default=None):
-            try:
-                v = order_row[key]
-                return v if v is not None else default
-            except Exception:
-                return default
-
-    row_plus = dict(order_row)
-    row_plus.update({
-        "username":   user.username,
-        "first_name": user.first_name,
-        "last_name":  user.last_name,
-    })
-
-    from utils import admin_order_text  # noqa – already imported but explicit for clarity
-    admin_text = admin_order_text(type("R", (), row_plus)())
-
-    # patch get for utils helper
     class FakeRow(dict):
+        """Dict subclass that supports both [] and .get() access for utils helpers."""
         def __getitem__(self, key):
             return super().__getitem__(key)
         def get(self, key, default=None):
             return super().get(key, default)
 
-    fake = FakeRow(row_plus)
-
-    from telegram import Bot
-    bot: Bot = context.bot
-    from telegram.constants import ParseMode as PM
+    fake = FakeRow(dict(order_row))
+    fake.update({
+        "username":   user.username,
+        "first_name": user.first_name,
+        "last_name":  user.last_name,
+    })
 
     admin_kb = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Accept",    callback_data=f"admin:accept:{order_id}"),
-            InlineKeyboardButton("❌ Reject",    callback_data=f"admin:reject:{order_id}"),
+            InlineKeyboardButton("✅ Accept",  callback_data=f"admin:accept:{order_id}"),
+            InlineKeyboardButton("❌ Reject",  callback_data=f"admin:reject:{order_id}"),
         ],
-        [InlineKeyboardButton("🚚 Delivered",   callback_data=f"admin:deliver:{order_id}")],
+        [InlineKeyboardButton("🚚 Delivered", callback_data=f"admin:deliver:{order_id}")],
     ])
 
     try:
-        await bot.send_message(
-            chat_id     = ADMIN_ID,
-            text        = admin_order_text(fake),
-            reply_markup= admin_kb,
-            parse_mode  = PM.MARKDOWN,
+        await context.bot.send_message(
+            chat_id      = ADMIN_ID,
+            text         = admin_order_text(fake),
+            reply_markup = admin_kb,
+            parse_mode   = ParseMode.MARKDOWN,
         )
     except Exception as e:
         logger.error("Failed to notify admin: %s", e)
 
     # ── Confirm to user ────────────────────────────────────────────────────────
     await query.edit_message_text(
-        f"✅ *Order #{order_id} placed!*\n\n"
+        f"✅ *Order \\#{order_id} placed\\!*\n\n"
         "Your order has been sent to the kitchen. 🍵\n"
         "You'll get a notification once it's accepted.",
         parse_mode=ParseMode.MARKDOWN,
@@ -520,8 +529,9 @@ def build_user_conversation() -> ConversationHandler:
         entry_points=[CommandHandler("start", start)],
         states={
             MENU: [
-                CallbackQueryHandler(_handle_menu_button),
+                # Specific patterns must come before catch-all
                 CallbackQueryHandler(handle_fav_order, pattern=f"^{CB_FAV_ORDER_PFX}"),
+                CallbackQueryHandler(_handle_menu_button),
             ],
             SELECT_PRODUCT: [
                 CallbackQueryHandler(handle_product_selection, pattern=f"^{CB_PRODUCT_PFX}"),
@@ -544,6 +554,7 @@ def build_user_conversation() -> ConversationHandler:
         },
         fallbacks=[CommandHandler("cancel", cancel)],
         allow_reentry=True,
+        per_message=False,
         name="user_ordering",
         persistent=False,
     )

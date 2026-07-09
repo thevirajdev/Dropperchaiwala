@@ -10,6 +10,17 @@ from typing import Optional
 from config import MENU_ITEMS, ROOM_NUMBER_PATTERN
 
 
+# ── Markdown escaping ──────────────────────────────────────────────────────────
+
+_MD_SPECIAL = re.compile(r"([_*`\[])")
+
+def escape_md(text: str) -> str:
+    """Escape MarkdownV1 special characters in user-supplied strings."""
+    if not text:
+        return text
+    return _MD_SPECIAL.sub(r"\\\1", str(text))
+
+
 # ── Room number validation ─────────────────────────────────────────────────────
 
 def is_valid_room(room: str) -> bool:
@@ -37,7 +48,8 @@ def order_summary_text(
 ) -> str:
     """Return the confirmation card shown to the user before they confirm."""
     total = quantity * price_each
-    note_line = f"📝 *Special Note:* {note}" if note else "📝 *Special Note:* _(none)_"
+    escaped_note = escape_md(note) if note else ""
+    note_line = f"📝 *Special Note:* {escaped_note}" if escaped_note else "📝 *Special Note:* _(none)_"
     return (
         "🧾 *Order Confirmation*\n\n"
         f"🛍 *Item:* {item_name}\n"
@@ -50,11 +62,12 @@ def order_summary_text(
 
 def admin_order_text(order: sqlite3.Row, user: Optional[sqlite3.Row] = None) -> str:
     """Return the admin notification message for a new order."""
-    first = order["first_name"] or ""
-    last = order["last_name"] or ""
+    first = escape_md(order["first_name"] or "")
+    last  = escape_md(order["last_name"]  or "")
     full_name = f"{first} {last}".strip() or "Unknown"
-    username = f"@{order['username']}" if order.get("username") else "_(no username)_"
-    note = order["special_note"] or "_(none)_"
+    raw_username = order.get("username") or ""
+    username = f"@{escape_md(raw_username)}" if raw_username else "_(no username)_"
+    note = escape_md(order["special_note"]) if order["special_note"] else "_(none)_"
 
     return (
         "🛎 *NEW ORDER*\n\n"
