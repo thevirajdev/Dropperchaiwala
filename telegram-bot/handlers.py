@@ -450,16 +450,16 @@ async def handle_cart_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
 # ── Room number ────────────────────────────────────────────────────────────────
 
 async def handle_room_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    room = update.message.text.strip()
-    if not is_valid_room(room):
+    # Accept any format — strip spaces and save as-is; just require non-empty ≤ 20 chars
+    raw  = update.message.text.strip()
+    room = raw.upper()
+    if not room or len(room) > 20:
         await update.message.reply_text(
-            "⚠️ *Invalid room number.*\n"
-            "Use 2–6 alphanumeric characters (e.g. 309C, G05).",
-            parse_mode=ParseMode.MARKDOWN,
+            "⚠️ Please enter your room number (e.g. 309A, G 05, Ground Floor).",
         )
         return ENTER_ROOM
 
-    context.user_data["room"] = room.upper()
+    context.user_data["room"] = room
     await update.message.reply_text(
         "📝 *Any special note?* _(e.g. Less sugar, Extra hot)_\n\n"
         "Type your note or press *Skip*.",
@@ -584,8 +584,15 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     # ── Confirm to customer ────────────────────────────────────────────────────
     await query.edit_message_text(
         f"✅ *Order #{order_id} placed!*\n\n"
-        "Your order has been sent to the kitchen. 🍵\n"
-        "Please choose your *payment method* below 👇",
+        "Your order has been sent to the kitchen. 🍵\n\n"
+        "Please choose your *payment method* below 👇\n"
+        "_You can also chat with the admin anytime using the button below._",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton(
+                "💬 Chat with Admin",
+                callback_data=f"chat:reply_to_admin:{order_id}",
+            )
+        ]]),
         parse_mode=ParseMode.MARKDOWN,
     )
 

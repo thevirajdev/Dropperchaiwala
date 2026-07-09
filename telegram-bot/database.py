@@ -203,6 +203,17 @@ def update_order_status(order_id: int, status: str) -> None:
         """, (status, order_id))
 
 
+def cancel_all_active_orders() -> int:
+    """Cancel every pending/accepted order — used by admin to clear stuck orders."""
+    with get_conn() as conn:
+        cursor = conn.execute("""
+            UPDATE orders
+               SET status = 'cancelled', updated_at = datetime('now','localtime')
+             WHERE status IN ('pending', 'accepted')
+        """)
+        return cursor.rowcount
+
+
 def set_payment_method(order_id: int, method: str) -> None:
     with get_conn() as conn:
         conn.execute(

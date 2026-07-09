@@ -41,3 +41,9 @@ timeoutMs = 20000
 
 [nix]
 channel = "stable-25_05"
+
+[userenv]
+
+[userenv.shared]
+UPI_ID = "aditya65156@okhdfcbank"
+UPI_NAME = "DROPPER Chai Wala"

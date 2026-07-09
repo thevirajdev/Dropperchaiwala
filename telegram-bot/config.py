@@ -15,7 +15,7 @@ ADMIN_ID: int  = int(os.environ["ADMIN_ID"])
 # ── UPI Payment ────────────────────────────────────────────────────────────────
 # Set UPI_ID in Replit Secrets (e.g. yourname@upi or phone@paytm).
 # If left blank, QR code is skipped and only COD is shown.
-UPI_ID:   str = os.environ.get("UPI_ID",   "")
+UPI_ID:   str = os.environ.get("UPI_ID",   "aditya65156@okhdfcbank")
 UPI_NAME: str = os.environ.get("UPI_NAME", "DROPPER Chai Wala")
 
 # ── Menu items ─────────────────────────────────────────────────────────────────

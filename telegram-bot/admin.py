@@ -346,11 +346,27 @@ async def admin_order_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
 
+# ── /clearorders  (admin only) ─────────────────────────────────────────────────
+
+async def clear_stuck_orders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cancel every pending/accepted order. Use when old orders block new ones."""
+    if not _is_admin(update.effective_user.id):
+        await update.message.reply_text("⛔ Unauthorised.")
+        return
+    count = db.cancel_all_active_orders()
+    await update.message.reply_text(
+        f"🗑 *{count} stuck order(s) cleared.*\n\n"
+        "All previously pending/accepted orders are now marked cancelled.",
+        parse_mode=ParseMode.MARKDOWN,
+    )
+
+
 # ── Handler list ───────────────────────────────────────────────────────────────
 
 def get_admin_handlers():
     return [
-        CommandHandler("admin", admin_command),
+        CommandHandler("admin",        admin_command),
+        CommandHandler("clearorders",  clear_stuck_orders),
         CallbackQueryHandler(
             admin_order_action,
             pattern=r"^admin:(accept|reject|deliver|cancel):\d+$",
