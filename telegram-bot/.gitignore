@@ -1,0 +1,7 @@
+.env
+orders.db
+bot.log
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store

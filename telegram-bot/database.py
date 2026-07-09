@@ -1,0 +1,271 @@
+"""
+database.py — SQLite database layer for DROPPER Chai Wala.
+All tables are created automatically on first run.
+"""
+
+import sqlite3
+import logging
+from contextlib import contextmanager
+from datetime import date, datetime
+from typing import Optional
+
+from config import DB_PATH, DEFAULT_KITCHEN_OPEN
+
+logger = logging.getLogger(__name__)
+
+
+# ── Connection helper ──────────────────────────────────────────────────────────
+
+@contextmanager
+def get_conn():
+    """Yield a thread-safe SQLite connection with WAL mode enabled."""
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+# ── Schema ─────────────────────────────────────────────────────────────────────
+
+def init_db() -> None:
+    """Create all tables if they don't exist yet."""
+    with get_conn() as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id     INTEGER PRIMARY KEY,
+                username    TEXT,
+                first_name  TEXT,
+                last_name   TEXT,
+                created_at  TEXT DEFAULT (datetime('now','localtime'))
+            );
+
+            CREATE TABLE IF NOT EXISTS orders (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id      INTEGER NOT NULL,
+                item_key     TEXT    NOT NULL,
+                item_name    TEXT    NOT NULL,
+                quantity     INTEGER NOT NULL,
+                price_each   INTEGER NOT NULL,
+                total        INTEGER NOT NULL,
+                room_number  TEXT    NOT NULL,
+                special_note TEXT    DEFAULT '',
+                status       TEXT    DEFAULT 'pending',
+                created_at   TEXT    DEFAULT (datetime('now','localtime')),
+                updated_at   TEXT    DEFAULT (datetime('now','localtime')),
+                FOREIGN KEY (user_id) REFERENCES users(user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS favorites (
+                id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id   INTEGER NOT NULL,
+                item_key  TEXT    NOT NULL,
+                item_name TEXT    NOT NULL,
+                UNIQUE(user_id, item_key),
+                FOREIGN KEY (user_id) REFERENCES users(user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+        """)
+        # Seed default settings
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+            ("kitchen_open", "1" if DEFAULT_KITCHEN_OPEN else "0"),
+        )
+    logger.info("Database initialised at %s", DB_PATH)
+
+
+# ── User helpers ───────────────────────────────────────────────────────────────
+
+def upsert_user(user_id: int, username: Optional[str],
+                first_name: Optional[str], last_name: Optional[str]) -> None:
+    with get_conn() as conn:
+        conn.execute("""
+            INSERT INTO users (user_id, username, first_name, last_name)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                username   = excluded.username,
+                first_name = excluded.first_name,
+                last_name  = excluded.last_name
+        """, (user_id, username, first_name, last_name))
+
+
+# ── Order helpers ──────────────────────────────────────────────────────────────
+
+def create_order(user_id: int, item_key: str, item_name: str,
+                 quantity: int, price_each: int,
+                 room_number: str, special_note: str = "") -> int:
+    """Insert a new order and return its id."""
+    total = quantity * price_each
+    with get_conn() as conn:
+        cursor = conn.execute("""
+            INSERT INTO orders
+                (user_id, item_key, item_name, quantity, price_each,
+                 total, room_number, special_note)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (user_id, item_key, item_name, quantity, price_each,
+              total, room_number, special_note))
+        return cursor.lastrowid
+
+
+def get_order(order_id: int) -> Optional[sqlite3.Row]:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM orders WHERE id = ?", (order_id,)
+        ).fetchone()
+
+
+def update_order_status(order_id: int, status: str) -> None:
+    with get_conn() as conn:
+        conn.execute("""
+            UPDATE orders
+               SET status = ?, updated_at = datetime('now','localtime')
+             WHERE id = ?
+        """, (status, order_id))
+
+
+def get_user_orders(user_id: int, limit: int = 10) -> list[sqlite3.Row]:
+    with get_conn() as conn:
+        return conn.execute("""
+            SELECT * FROM orders
+             WHERE user_id = ?
+             ORDER BY created_at DESC
+             LIMIT ?
+        """, (user_id, limit)).fetchall()
+
+
+def get_user_last_order(user_id: int) -> Optional[sqlite3.Row]:
+    with get_conn() as conn:
+        return conn.execute("""
+            SELECT * FROM orders
+             WHERE user_id = ?
+             ORDER BY created_at DESC
+             LIMIT 1
+        """, (user_id,)).fetchone()
+
+
+def count_active_orders(user_id: int) -> int:
+    """Count pending + accepted orders for a user."""
+    with get_conn() as conn:
+        row = conn.execute("""
+            SELECT COUNT(*) AS cnt FROM orders
+             WHERE user_id = ? AND status IN ('pending', 'accepted')
+        """, (user_id,)).fetchone()
+        return row["cnt"] if row else 0
+
+
+def get_pending_orders() -> list[sqlite3.Row]:
+    with get_conn() as conn:
+        return conn.execute("""
+            SELECT o.*, u.username, u.first_name, u.last_name
+              FROM orders o
+              JOIN users  u ON o.user_id = u.user_id
+             WHERE o.status = 'pending'
+             ORDER BY o.created_at ASC
+        """).fetchall()
+
+
+def get_today_orders() -> list[sqlite3.Row]:
+    today = date.today().isoformat()
+    with get_conn() as conn:
+        return conn.execute("""
+            SELECT o.*, u.username, u.first_name, u.last_name
+              FROM orders o
+              JOIN users  u ON o.user_id = u.user_id
+             WHERE date(o.created_at) = ?
+             ORDER BY o.created_at DESC
+        """, (today,)).fetchall()
+
+
+def get_today_stats() -> dict:
+    today = date.today().isoformat()
+    with get_conn() as conn:
+        row = conn.execute("""
+            SELECT
+                COUNT(*)                                          AS total,
+                COALESCE(SUM(total), 0)                           AS revenue,
+                SUM(CASE WHEN status = 'pending'   THEN 1 ELSE 0 END) AS pending,
+                SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS completed,
+                SUM(CASE WHEN status = 'rejected'  THEN 1 ELSE 0 END) AS rejected
+              FROM orders
+             WHERE date(created_at) = ?
+        """, (today,)).fetchone()
+
+        top_row = conn.execute("""
+            SELECT item_name, SUM(quantity) AS qty
+              FROM orders
+             WHERE date(created_at) = ?
+             GROUP BY item_key
+             ORDER BY qty DESC
+             LIMIT 1
+        """, (today,)).fetchone()
+
+    return {
+        "total": row["total"] or 0,
+        "revenue": row["revenue"] or 0,
+        "pending": row["pending"] or 0,
+        "completed": row["completed"] or 0,
+        "rejected": row["rejected"] or 0,
+        "top_item": top_row["item_name"] if top_row else "N/A",
+        "top_qty": top_row["qty"] if top_row else 0,
+    }
+
+
+# ── Favorites ──────────────────────────────────────────────────────────────────
+
+def add_favorite(user_id: int, item_key: str, item_name: str) -> bool:
+    """Return True if added, False if already exists."""
+    try:
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO favorites (user_id, item_key, item_name) VALUES (?, ?, ?)",
+                (user_id, item_key, item_name),
+            )
+        return True
+    except sqlite3.IntegrityError:
+        return False
+
+
+def remove_favorite(user_id: int, item_key: str) -> bool:
+    with get_conn() as conn:
+        cursor = conn.execute(
+            "DELETE FROM favorites WHERE user_id = ? AND item_key = ?",
+            (user_id, item_key),
+        )
+        return cursor.rowcount > 0
+
+
+def get_favorites(user_id: int) -> list[sqlite3.Row]:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM favorites WHERE user_id = ? ORDER BY item_name",
+            (user_id,),
+        ).fetchall()
+
+
+# ── Kitchen settings ───────────────────────────────────────────────────────────
+
+def is_kitchen_open() -> bool:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'kitchen_open'"
+        ).fetchone()
+        return row["value"] == "1" if row else DEFAULT_KITCHEN_OPEN
+
+
+def set_kitchen_open(open_: bool) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('kitchen_open', ?)",
+            ("1" if open_ else "0",),
+        )

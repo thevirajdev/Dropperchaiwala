@@ -1,0 +1,253 @@
+Build a complete production-ready Telegram ordering bot for my hostel tea service using Python and the latest "python-telegram-bot" library (v21+).
+
+Project Details
+
+Bot Name: DROPPER Chai Wala
+Bot Username: @Xchaiwalabot
+
+Purpose:
+Students in my hostel should be able to order tea, coffee, biscuits and other snacks directly through Telegram. Orders should instantly reach me (admin), and I should be able to accept, reject and mark them as delivered.
+
+Tech Requirements
+
+- Python 3
+- python-telegram-bot (latest)
+- SQLite database
+- Environment variables (.env)
+- requirements.txt
+- README.md
+- Modular code structure
+- Error handling
+- Logging
+- Ready to deploy on Replit, Render or Railway
+
+Environment Variables
+
+BOT_TOKEN=
+ADMIN_ID=
+
+Never hardcode secrets.
+
+Main Menu
+
+Show a beautiful welcome message.
+
+☕ Welcome to DROPPER Chai Wala
+
+Room Delivery Only
+
+Choose an option:
+
+- Order Now
+- Menu
+- My Orders
+- Help
+
+Use Telegram Inline Keyboard Buttons.
+
+Menu Items
+
+Tea - ₹15
+Coffee - ₹15
+Parle-G Biscuit - ₹10
+Good Day Biscuit - ₹20
+
+The menu should be stored in a configuration file so I can easily add/edit/remove products later.
+
+Ordering Flow
+
+User presses Order Now
+
+↓
+
+Select product
+
+↓
+
+Select quantity using buttons
+
+1
+2
+3
+4
+5
+
+↓
+
+Ask Room Number
+
+Example:
+309C
+
+↓
+
+Ask optional note
+
+Examples:
+Less sugar
+No sugar
+Extra hot
+
+↓
+
+Show confirmation page
+
+Product:
+Quantity:
+Room:
+Special Note:
+Total Amount
+
+Buttons
+
+Confirm Order
+Cancel
+
+Admin Notification
+
+When user confirms, send a formatted message to ADMIN_ID.
+
+Example:
+
+🛎 NEW ORDER
+
+Customer:
+Name:
+Username:
+Telegram ID:
+
+Item:
+Quantity:
+
+Room:
+309C
+
+Special Note:
+
+Total:
+
+Time:
+
+Buttons below the message:
+
+✅ Accept
+❌ Reject
+🚚 Delivered
+
+Customer Updates
+
+When Accept is pressed
+
+Send:
+
+✅ Your order has been accepted.
+
+Estimated delivery:
+10-15 minutes.
+
+When Reject is pressed
+
+❌ Sorry.
+Your order has been rejected.
+
+When Delivered is pressed
+
+🎉 Your order has been delivered.
+
+Thanks for ordering from DROPPER Chai Wala ❤️
+
+My Orders
+
+Customers can see
+
+Pending
+Accepted
+Delivered
+Rejected
+
+with timestamps.
+
+Admin Commands
+
+/admin
+
+Show dashboard
+
+Today's Orders
+Today's Revenue
+Pending Orders
+Completed Orders
+
+Buttons
+
+View Pending
+View Today's Orders
+Sales Report
+
+Daily Report
+
+Generate
+
+Orders Today
+
+Revenue
+
+Most Ordered Item
+
+Pending Orders
+
+Completed Orders
+
+Business Rules
+
+Only Room Delivery.
+No Home Delivery.
+
+Allow only one active pending order per user.
+
+Prevent spam.
+
+Validate room number.
+
+Extra Features
+
+Repeat Last Order
+
+Favorite Items
+
+Open / Closed Mode
+
+If closed
+
+Show
+
+🚫 Sorry
+
+Kitchen is currently closed.
+
+Please order later.
+
+Code Quality
+
+Use ConversationHandler.
+
+Separate files:
+
+bot.py
+handlers.py
+database.py
+config.py
+admin.py
+utils.py
+
+Use async functions.
+
+Use clean architecture.
+
+Include comments.
+
+Create tables automatically if database doesn't exist.
+
+Deliverables
+
+Generate the complete project with all files, working code, deployment instructions, requirements.txt, README.md, .env.example, and no placeholder logic. The project should be ready to run after adding BOT_TOKEN and ADMIN_ID.
