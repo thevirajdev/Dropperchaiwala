@@ -1,0 +1,173 @@
+"""
+payment.py — UPI QR generation and payment flow helpers.
+"""
+
+import logging
+from io import BytesIO
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import ContextTypes
+
+from config import UPI_ID, UPI_NAME
+
+logger = logging.getLogger(__name__)
+
+
+# ── QR generation ──────────────────────────────────────────────────────────────
+
+def _upi_url(amount: int, order_id: int) -> str:
+    name = UPI_NAME.replace(" ", "%20")
+    note = f"DROPPER%20Order%20{order_id}"
+    return f"upi://pay?pa={UPI_ID}&pn={name}&am={amount}&cu=INR&tn={note}"
+
+
+def generate_upi_qr(amount: int, order_id: int) -> BytesIO | None:
+    """Return a PNG BytesIO of the UPI QR code, or None if unavailable."""
+    if not UPI_ID:
+        return None
+    try:
+        import qrcode                                       # noqa: PLC0415
+        qr = qrcode.QRCode(version=1, box_size=10, border=4)
+        qr.add_data(_upi_url(amount, order_id))
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        buf.seek(0)
+        return buf
+    except Exception as e:
+        logger.error("QR generation failed: %s", e)
+        return None
+
+
+# ── Send payment request ───────────────────────────────────────────────────────
+
+_PHOTO_ORDERS: set[int] = set()   # tracks which orders got a photo (QR) vs text
+
+
+async def send_payment_request(
+    context: ContextTypes.DEFAULT_TYPE,
+    customer_id: int,
+    order_id: int,
+    amount: int,
+) -> None:
+    """Send a payment request to the customer with QR + UPI/COD buttons."""
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ I've Paid via UPI", callback_data=f"pay:upi:{order_id}")],
+        [InlineKeyboardButton("💵 Cash on Delivery",  callback_data=f"pay:cod:{order_id}")],
+    ])
+
+    qr_buf = generate_upi_qr(amount, order_id)
+
+    upi_line = (
+        f"Scan the QR above *or* pay to UPI ID: `{UPI_ID}`\n\n"
+        if UPI_ID else ""
+    )
+    body = (
+        f"💳 *Payment for Order #{order_id}*\n\n"
+        f"Amount: *₹{amount}*\n\n"
+        f"{upi_line}"
+        "After paying, press ✅ *I've Paid via UPI*.\n"
+        "Or choose 💵 *Cash on Delivery* to pay at the door."
+    )
+
+    try:
+        if qr_buf:
+            await context.bot.send_photo(
+                chat_id      = customer_id,
+                photo        = qr_buf,
+                caption      = body,
+                reply_markup = keyboard,
+                parse_mode   = "Markdown",
+            )
+            _PHOTO_ORDERS.add(order_id)
+        else:
+            await context.bot.send_message(
+                chat_id      = customer_id,
+                text         = body,
+                reply_markup = keyboard,
+                parse_mode   = "Markdown",
+            )
+            # _PHOTO_ORDERS does NOT contain order_id → text path in callback
+    except Exception as e:
+        logger.error("Failed to send payment request to %s: %s", customer_id, e)
+
+
+# ── Payment callback ───────────────────────────────────────────────────────────
+
+async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Handles:
+        pay:upi:<order_id>  – customer claims UPI payment done
+        pay:cod:<order_id>  – customer chose Cash on Delivery
+    """
+    query = update.callback_query
+    await query.answer()
+
+    parts    = query.data.split(":")
+    method   = parts[1]        # upi | cod
+    order_id = int(parts[2])
+    user_id  = query.from_user.id
+
+    import database as db
+    from config import ADMIN_ID
+
+    order = db.get_order(order_id)
+    if not order or order["user_id"] != user_id:
+        await query.message.reply_text("⚠️ Order not found.")
+        return
+
+    db.set_payment_method(order_id, method)
+
+    is_photo = order_id in _PHOTO_ORDERS
+
+    if method == "upi":
+        ack_text = (
+            f"✅ *Payment noted for Order #{order_id}!*\n\n"
+            "We'll verify and confirm your order shortly. 🙏"
+        )
+        admin_note = (
+            f"💳 *UPI Payment Claimed* — Order #{order_id}\n\n"
+            f"Customer says they paid *₹{order['total']}* via UPI.\n"
+            "Please verify in your UPI app before accepting."
+        )
+    else:  # cod
+        ack_text = (
+            f"💵 *Cash on Delivery — Order #{order_id}*\n\n"
+            f"Please keep *₹{order['total']}* ready. "
+            "Our delivery agent will collect it."
+        )
+        admin_note = (
+            f"💵 *COD Selected* — Order #{order_id}\n\n"
+            f"Customer chose *Cash on Delivery* (₹{order['total']}).\n"
+            "Collect payment at the door."
+        )
+
+    # Edit the original payment message (caption for photo, text for plain message)
+    try:
+        if is_photo:
+            await query.edit_message_caption(
+                caption    = ack_text,
+                parse_mode = "Markdown",
+            )
+        else:
+            await query.edit_message_text(
+                text       = ack_text,
+                parse_mode = "Markdown",
+            )
+    except Exception as e:
+        logger.warning("Could not edit payment message: %s", e)
+        await query.message.reply_text(ack_text, parse_mode="Markdown")
+
+    # Remove from tracking set
+    _PHOTO_ORDERS.discard(order_id)
+
+    # Notify admin
+    try:
+        await context.bot.send_message(
+            chat_id    = ADMIN_ID,
+            text       = admin_note,
+            parse_mode = "Markdown",
+        )
+    except Exception as e:
+        logger.warning("Could not notify admin of payment: %s", e)

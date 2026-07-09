@@ -10,21 +10,31 @@ load_dotenv()
 
 # ── Bot credentials ────────────────────────────────────────────────────────────
 BOT_TOKEN: str = os.environ["BOT_TOKEN"]
-ADMIN_ID: int = int(os.environ["ADMIN_ID"])
+ADMIN_ID: int  = int(os.environ["ADMIN_ID"])
+
+# ── UPI Payment ────────────────────────────────────────────────────────────────
+# Set UPI_ID in Replit Secrets (e.g. yourname@upi or phone@paytm).
+# If left blank, QR code is skipped and only COD is shown.
+UPI_ID:   str = os.environ.get("UPI_ID",   "")
+UPI_NAME: str = os.environ.get("UPI_NAME", "DROPPER Chai Wala")
 
 # ── Menu items ─────────────────────────────────────────────────────────────────
 # Key  : short slug used in callback data (keep alphanumeric + underscore only)
 # name : display name shown to customer
 # price: price in ₹ (integer)
 MENU_ITEMS: dict[str, dict] = {
-    "tea": {"name": "Tea ☕", "price": 15, "emoji": "☕"},
-    "coffee": {"name": "Coffee ☕", "price": 15, "emoji": "☕"},
-    "parle_g": {"name": "Parle-G Biscuit 🍪", "price": 10, "emoji": "🍪"},
-    "good_day": {"name": "Good Day Biscuit 🍪", "price": 20, "emoji": "🍪"},
+    "tea":      {"name": "Tea",          "price": 15, "emoji": "☕"},
+    "coffee":   {"name": "Coffee",       "price": 15, "emoji": "☕"},
+    "parle_g":  {"name": "Parle-G",      "price": 10, "emoji": "🍪"},
+    "good_day": {"name": "Good Day",     "price": 20, "emoji": "🍪"},
 }
 
 # ── Order settings ─────────────────────────────────────────────────────────────
+# Quick-select buttons shown for quantity
 QUANTITY_OPTIONS: list[int] = [1, 2, 3, 4, 5]
+
+# Maximum quantity a user can type manually
+MAX_QTY: int = 5
 
 # Regex pattern for valid room numbers (e.g. 101A, 309C, 12B, G05)
 ROOM_NUMBER_PATTERN: str = r"^[A-Za-z0-9]{2,6}$"

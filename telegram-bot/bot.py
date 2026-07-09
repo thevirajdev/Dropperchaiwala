@@ -9,12 +9,16 @@ import logging
 import sys
 
 from telegram import BotCommand
-from telegram.ext import Application
+from telegram.ext import (
+    Application, MessageHandler, CallbackQueryHandler, filters,
+)
 
 from config import BOT_TOKEN
 from database import init_db
 from handlers import build_user_conversation
 from admin import get_admin_handlers
+from chat import handle_chat_callback, forward_chat_message, is_in_chat
+from payment import handle_payment_callback
 
 # ── Logging ────────────────────────────────────────────────────────────────────
 
@@ -29,7 +33,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# ── Bot commands (shown in the Telegram menu) ──────────────────────────────────
+# ── Bot commands ───────────────────────────────────────────────────────────────
 
 USER_COMMANDS = [
     BotCommand("start",  "Open main menu"),
@@ -41,12 +45,9 @@ ADMIN_COMMANDS = USER_COMMANDS + [
 ]
 
 
-# ── Post-init: set command list ────────────────────────────────────────────────
-
 async def post_init(application: Application) -> None:
     from config import ADMIN_ID
     await application.bot.set_my_commands(USER_COMMANDS)
-    # Set a richer command list for the admin
     try:
         await application.bot.set_my_commands(
             ADMIN_COMMANDS,
@@ -55,6 +56,18 @@ async def post_init(application: Application) -> None:
     except Exception as e:
         logger.warning("Could not set admin command scope: %s", e)
     logger.info("Bot commands registered.")
+
+
+# ── Chat message interceptor ───────────────────────────────────────────────────
+
+async def _maybe_forward_chat(update, context):
+    """
+    If the sender is in chat mode, forward their message to their partner.
+    This handler sits at group=1, so the ConversationHandler (group=0) takes
+    priority — if the user is mid-order they won't accidentally trigger chat.
+    """
+    if update.message and is_in_chat(update.effective_user.id):
+        await forward_chat_message(update, context)
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
@@ -71,11 +84,33 @@ def main() -> None:
         .build()
     )
 
-    # Register handlers (order matters — more specific first)
+    # ── Group 0: admin handlers (most specific patterns first) ─────────────────
     for handler in get_admin_handlers():
-        app.add_handler(handler)
+        app.add_handler(handler, group=0)
 
-    app.add_handler(build_user_conversation())
+    # ── Group 0: payment callbacks ─────────────────────────────────────────────
+    app.add_handler(
+        CallbackQueryHandler(handle_payment_callback, pattern=r"^pay:(upi|cod):\d+$"),
+        group=0,
+    )
+
+    # ── Group 0: chat callbacks ────────────────────────────────────────────────
+    app.add_handler(
+        CallbackQueryHandler(
+            handle_chat_callback,
+            pattern=r"^chat:(start|reply_to_admin|reply_to_customer|stop)(?::\d+)?$",
+        ),
+        group=0,
+    )
+
+    # ── Group 0: user ordering ConversationHandler ─────────────────────────────
+    app.add_handler(build_user_conversation(), group=0)
+
+    # ── Group 1: chat message forwarder (lower priority — catches everything) ──
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, _maybe_forward_chat),
+        group=1,
+    )
 
     logger.info("Starting polling …")
     app.run_polling(drop_pending_updates=True)

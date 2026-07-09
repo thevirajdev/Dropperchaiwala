@@ -3,13 +3,13 @@ handlers.py — User-facing ConversationHandler and supporting callbacks.
 
 Conversation states
 ───────────────────
-  MENU          : main menu shown after /start
-  SELECT_PRODUCT: picking an item to add to cart
-  SELECT_QTY    : picking quantity for the current item
-  CART          : reviewing cart — add more items or proceed to checkout
-  ENTER_ROOM    : typing room number
-  ENTER_NOTE    : typing optional special note
-  CONFIRM       : reviewing full order & confirming
+  MENU           : main menu shown after /start
+  SELECT_PRODUCT : picking an item to add to cart
+  SELECT_QTY     : picking quantity (buttons 1–5 OR type a number)
+  CART           : reviewing cart — add more / remove / checkout
+  ENTER_ROOM     : typing room number
+  ENTER_NOTE     : typing optional special note
+  CONFIRM        : reviewing full order & confirming
 """
 
 import logging
@@ -23,7 +23,7 @@ from telegram.ext import (
 from telegram.constants import ParseMode
 
 import database as db
-from config import MENU_ITEMS, QUANTITY_OPTIONS, MAX_ACTIVE_ORDERS_PER_USER
+from config import MENU_ITEMS, QUANTITY_OPTIONS, MAX_QTY, MAX_ACTIVE_ORDERS_PER_USER
 from utils import (
     is_valid_room, menu_text, cart_summary_text,
     admin_order_text, format_order_row,
@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # ── Conversation states ────────────────────────────────────────────────────────
 MENU, SELECT_PRODUCT, SELECT_QTY, CART, ENTER_ROOM, ENTER_NOTE, CONFIRM = range(7)
 
-# ── Callback data ──────────────────────────────────────────────────────────────
+# ── Callback data constants ────────────────────────────────────────────────────
 CB_MENU_ORDER     = "menu:order"
 CB_MENU_MENU      = "menu:menu"
 CB_MENU_ORDERS    = "menu:myorders"
@@ -57,6 +57,28 @@ CB_CONFIRM_NO     = "confirm:no"
 CB_FAV_ORDER_PFX  = "fav:order:"
 
 
+# ── Admin keyboard builders (imported by admin.py too) ─────────────────────────
+
+def _pending_admin_kb(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✅ Accept",         callback_data=f"admin:accept:{order_id}"),
+            InlineKeyboardButton("❌ Reject",         callback_data=f"admin:reject:{order_id}"),
+        ],
+        [InlineKeyboardButton("💬 Chat with Customer", callback_data=f"chat:start:{order_id}")],
+    ])
+
+
+def _accepted_admin_kb(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🚚 Delivered",     callback_data=f"admin:deliver:{order_id}"),
+            InlineKeyboardButton("🗑 Cancel Order",  callback_data=f"admin:cancel:{order_id}"),
+        ],
+        [InlineKeyboardButton("💬 Chat with Customer", callback_data=f"chat:start:{order_id}")],
+    ])
+
+
 # ── Welcome / main menu ────────────────────────────────────────────────────────
 
 def _main_menu_keyboard() -> InlineKeyboardMarkup:
@@ -71,14 +93,11 @@ def _main_menu_keyboard() -> InlineKeyboardMarkup:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Entry point — register user, check kitchen, show main menu."""
     user = update.effective_user
     db.upsert_user(user.id, user.username, user.first_name, user.last_name)
 
     if not db.is_kitchen_open():
-        msg = (
-            "🚫 *Sorry!*\n\nKitchen is currently *closed*.\nPlease order later. 🙏"
-        )
+        msg = "🚫 *Sorry!*\n\nKitchen is currently *closed*.\nPlease order later. 🙏"
         if update.message:
             await update.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN)
         else:
@@ -103,7 +122,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return MENU
 
 
-# ── Main menu button handlers ──────────────────────────────────────────────────
+# ── Main menu callbacks ────────────────────────────────────────────────────────
 
 async def _handle_menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
@@ -123,8 +142,9 @@ async def _handle_menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE
     if data == CB_MENU_HELP:
         await query.edit_message_text(
             "🆘 *Help*\n\n"
-            "• Use *Order Now* to place a new order.\n"
-            "• You can add *multiple items* to your cart before checkout.\n"
+            "• Press *Order Now* to place an order.\n"
+            "• Add *multiple items* to your cart before checkout.\n"
+            "• Quantity: tap a button *or type any number* (max 5).\n"
             "• Only *room delivery* is available.\n"
             "• You may have *1 active order* at a time.\n"
             "• Use *Repeat Last* to quickly reorder.\n"
@@ -159,7 +179,7 @@ async def _handle_menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE
         return await start(update, context)
 
     if data == CB_MENU_ORDER:
-        context.user_data.pop("cart", None)   # fresh cart
+        context.user_data.pop("cart", None)
         return await _show_product_list(update, context)
 
     if data == CB_MENU_REPEAT:
@@ -174,20 +194,22 @@ async def _handle_menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE
 # ── Product list ───────────────────────────────────────────────────────────────
 
 async def _show_product_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Show item selection. Only blocks if user already has an active DB order."""
-    query = update.callback_query
+    cart    = context.user_data.get("cart", [])
     user_id = update.effective_user.id
+    query   = update.callback_query
 
-    # Only block if there is NO cart in progress (first item)
-    cart = context.user_data.get("cart", [])
     if not cart and db.count_active_orders(user_id) >= MAX_ACTIVE_ORDERS_PER_USER:
-        await query.edit_message_text(
+        text = (
             "⚠️ You already have an active order.\n"
-            "Please wait until it is delivered before placing a new one.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("⬅️ Back", callback_data="back:main")
-            ]]),
+            "Wait until it's delivered before placing a new one."
         )
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton("⬅️ Back", callback_data="back:main")
+        ]])
+        if query:
+            await query.edit_message_text(text, reply_markup=kb)
+        else:
+            await update.message.reply_text(text, reply_markup=kb)
         return MENU
 
     buttons = [
@@ -197,26 +219,26 @@ async def _show_product_list(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )]
         for k, v in MENU_ITEMS.items()
     ]
-    # Back button: go to cart if one exists, else main menu
     if cart:
         buttons.append([InlineKeyboardButton("⬅️ Back to Cart", callback_data="back:cart")])
     else:
         buttons.append([InlineKeyboardButton("❌ Cancel", callback_data="back:main")])
 
-    await query.edit_message_text(
-        "🛍 *Select an item to add:*",
-        reply_markup=InlineKeyboardMarkup(buttons),
-        parse_mode=ParseMode.MARKDOWN,
-    )
+    text = "🛍 *Select an item to add:*"
+    if query:
+        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(buttons),
+                                      parse_mode=ParseMode.MARKDOWN)
+    else:
+        await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(buttons),
+                                        parse_mode=ParseMode.MARKDOWN)
     return SELECT_PRODUCT
 
 
 async def handle_product_selection(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     await query.answer()
-    data = query.data
+    data  = query.data
 
-    # Handle back-to-cart from product list
     if data == "back:cart":
         return await _show_cart(update, context)
 
@@ -234,72 +256,72 @@ async def handle_product_selection(update: Update, context: ContextTypes.DEFAULT
     buttons.append([InlineKeyboardButton("⬅️ Back", callback_data="back:products")])
 
     await query.edit_message_text(
-        f"🔢 *How many {item['name']}?*",
+        f"🔢 *How many {item['emoji']} {item['name']}?*\n\n"
+        f"Tap a button or *type a number* (1–{MAX_QTY}):",
         reply_markup=InlineKeyboardMarkup(buttons),
         parse_mode=ParseMode.MARKDOWN,
     )
     return SELECT_QTY
 
 
-# ── Quantity selection → add to cart ──────────────────────────────────────────
+# ── Quantity — button click ────────────────────────────────────────────────────
 
 async def handle_qty_selection(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     await query.answer()
-    data = query.data
+    data  = query.data
 
-    # Handle back button
     if data == "back:products":
         return await _show_product_list(update, context)
 
-    qty = int(data.removeprefix(CB_QTY_PFX))
+    qty     = int(data.removeprefix(CB_QTY_PFX))
     pending = context.user_data.pop("pending_item", None)
     if not pending:
         return await _show_product_list(update, context)
 
-    item_key = pending["item_key"]
-    item     = pending["item"]
-
-    # Add to cart — merge if same item already present
-    cart = context.user_data.setdefault("cart", [])
-    existing = next((e for e in cart if e["item_key"] == item_key), None)
-    if existing:
-        existing["qty"] += qty
-    else:
-        cart.append({"item_key": item_key, "item": item, "qty": qty})
-
+    _add_to_cart(context, pending["item_key"], pending["item"], qty)
     return await _show_cart(update, context)
 
 
-# ── Cart view ──────────────────────────────────────────────────────────────────
+# ── Quantity — typed number ────────────────────────────────────────────────────
 
-async def _show_cart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    query = update.callback_query
-    cart  = context.user_data.get("cart", [])
-
-    if not cart:
-        await query.edit_message_text(
-            "🛒 Your cart is empty.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("📦 Order Now", callback_data=CB_CART_ADD),
-                InlineKeyboardButton("⬅️ Back",      callback_data="back:main"),
-            ]]),
+async def handle_qty_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Accept a typed quantity while in SELECT_QTY state."""
+    text = update.message.text.strip()
+    try:
+        qty = int(text)
+    except ValueError:
+        await update.message.reply_text(
+            f"⚠️ Please enter a number between 1 and {MAX_QTY}."
         )
-        return CART
+        return SELECT_QTY
 
-    # Build display text
+    if qty < 1 or qty > MAX_QTY:
+        await update.message.reply_text(
+            f"⚠️ Quantity must be between 1 and {MAX_QTY}."
+        )
+        return SELECT_QTY
+
+    pending = context.user_data.pop("pending_item", None)
+    if not pending:
+        await update.message.reply_text("Something went wrong. Use /start.")
+        return ConversationHandler.END
+
+    _add_to_cart(context, pending["item_key"], pending["item"], qty)
+
+    # _show_cart expects a callback_query — send a fresh message instead
+    cart  = context.user_data.get("cart", [])
     lines = ["🛒 *Your Cart*\n"]
     total = 0
     for entry in cart:
-        subtotal = entry["qty"] * entry["item"]["price"]
-        total   += subtotal
+        sub    = entry["qty"] * entry["item"]["price"]
+        total += sub
         lines.append(
             f"  {entry['item']['emoji']} {entry['item']['name']}"
-            f" ×{entry['qty']} = ₹{subtotal}"
+            f" ×{entry['qty']} = ₹{sub}"
         )
     lines.append(f"\n💰 *Total: ₹{total}*")
 
-    # Remove-item buttons (one per row)
     buttons = [
         [InlineKeyboardButton(
             f"❌ Remove {e['item']['name']}",
@@ -313,11 +335,73 @@ async def _show_cart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     ])
     buttons.append([InlineKeyboardButton("🗑 Clear & Cancel", callback_data=CB_CART_CLEAR)])
 
-    await query.edit_message_text(
+    await update.message.reply_text(
         "\n".join(lines),
         reply_markup=InlineKeyboardMarkup(buttons),
         parse_mode=ParseMode.MARKDOWN,
     )
+    return CART
+
+
+def _add_to_cart(context: ContextTypes.DEFAULT_TYPE, item_key: str,
+                 item: dict, qty: int) -> None:
+    cart     = context.user_data.setdefault("cart", [])
+    existing = next((e for e in cart if e["item_key"] == item_key), None)
+    if existing:
+        existing["qty"] = min(existing["qty"] + qty, MAX_QTY)
+    else:
+        cart.append({"item_key": item_key, "item": item, "qty": qty})
+
+
+# ── Cart view ──────────────────────────────────────────────────────────────────
+
+async def _show_cart(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    cart  = context.user_data.get("cart", [])
+
+    if not cart:
+        text = "🛒 Your cart is empty."
+        kb   = InlineKeyboardMarkup([[
+            InlineKeyboardButton("📦 Order Now", callback_data=CB_CART_ADD),
+            InlineKeyboardButton("⬅️ Back",      callback_data="back:main"),
+        ]])
+        if query:
+            await query.edit_message_text(text, reply_markup=kb)
+        else:
+            await update.message.reply_text(text, reply_markup=kb)
+        return CART
+
+    lines = ["🛒 *Your Cart*\n"]
+    total = 0
+    for entry in cart:
+        sub    = entry["qty"] * entry["item"]["price"]
+        total += sub
+        lines.append(
+            f"  {entry['item']['emoji']} {entry['item']['name']}"
+            f" ×{entry['qty']} = ₹{sub}"
+        )
+    lines.append(f"\n💰 *Total: ₹{total}*")
+
+    buttons = [
+        [InlineKeyboardButton(
+            f"❌ Remove {e['item']['name']}",
+            callback_data=f"{CB_CART_REMOVE}{e['item_key']}",
+        )]
+        for e in cart
+    ]
+    buttons.append([
+        InlineKeyboardButton("➕ Add Item",  callback_data=CB_CART_ADD),
+        InlineKeyboardButton("🛒 Checkout", callback_data=CB_CART_CHECKOUT),
+    ])
+    buttons.append([InlineKeyboardButton("🗑 Clear & Cancel", callback_data=CB_CART_CLEAR)])
+
+    text = "\n".join(lines)
+    kb   = InlineKeyboardMarkup(buttons)
+
+    if query:
+        await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    else:
+        await update.message.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
     return CART
 
 
@@ -326,11 +410,9 @@ async def handle_cart_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await query.answer()
     data  = query.data
 
-    # ── Add another item ───────────────────────────────────────────────────────
     if data == CB_CART_ADD:
         return await _show_product_list(update, context)
 
-    # ── Proceed to checkout ────────────────────────────────────────────────────
     if data == CB_CART_CHECKOUT:
         await query.edit_message_text(
             "🏠 *Please type your room number:*\n_(e.g. 309C, G05, 101A)_",
@@ -338,10 +420,9 @@ async def handle_cart_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return ENTER_ROOM
 
-    # ── Remove an item from cart ───────────────────────────────────────────────
     if data.startswith(CB_CART_REMOVE):
         item_key = data.removeprefix(CB_CART_REMOVE)
-        cart = context.user_data.get("cart", [])
+        cart     = context.user_data.get("cart", [])
         context.user_data["cart"] = [e for e in cart if e["item_key"] != item_key]
 
         if not context.user_data["cart"]:
@@ -358,7 +439,6 @@ async def handle_cart_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         return await _show_cart(update, context)
 
-    # ── Clear cart and go home ─────────────────────────────────────────────────
     if data == CB_CART_CLEAR:
         context.user_data.pop("cart", None)
         context.user_data.pop("pending_item", None)
@@ -371,20 +451,18 @@ async def handle_cart_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def handle_room_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     room = update.message.text.strip()
-
     if not is_valid_room(room):
         await update.message.reply_text(
             "⚠️ *Invalid room number.*\n"
-            "Please use 2–6 alphanumeric characters (e.g. 309C, G05).",
+            "Use 2–6 alphanumeric characters (e.g. 309C, G05).",
             parse_mode=ParseMode.MARKDOWN,
         )
         return ENTER_ROOM
 
     context.user_data["room"] = room.upper()
-
     await update.message.reply_text(
         "📝 *Any special note?* _(e.g. Less sugar, Extra hot)_\n\n"
-        "Type your note or press *Skip* below.",
+        "Type your note or press *Skip*.",
         reply_markup=InlineKeyboardMarkup([[
             InlineKeyboardButton("⏭ Skip", callback_data=CB_NOTE_SKIP)
         ]]),
@@ -415,19 +493,16 @@ async def _show_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE)
     note = context.user_data.get("note", "")
 
     text = cart_summary_text(cart, room, note)
-    keyboard = InlineKeyboardMarkup([
+    kb   = InlineKeyboardMarkup([
         [InlineKeyboardButton("✅ Confirm Order", callback_data=CB_CONFIRM_YES)],
         [InlineKeyboardButton("❌ Cancel",        callback_data=CB_CONFIRM_NO)],
     ])
 
     if update.callback_query:
-        await update.callback_query.edit_message_text(
-            text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN,
-        )
+        await update.callback_query.edit_message_text(text, reply_markup=kb,
+                                                      parse_mode=ParseMode.MARKDOWN)
     else:
-        await update.message.reply_text(
-            text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN,
-        )
+        await update.message.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
     return CONFIRM
 
 
@@ -439,19 +514,15 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         context.user_data.pop("cart", None)
         context.user_data.pop("room", None)
         context.user_data.pop("note", None)
-        await query.edit_message_text(
-            "❌ Order cancelled. Use /start to go back to the menu."
-        )
+        await query.edit_message_text("❌ Order cancelled. Use /start to go back to the menu.")
         return ConversationHandler.END
 
     user = query.from_user
 
-    # ── Final safety checks ────────────────────────────────────────────────────
     if not db.is_kitchen_open():
         context.user_data.pop("cart", None)
         await query.edit_message_text(
-            "🚫 *Sorry!* The kitchen closed while you were ordering.\n"
-            "Please try again later.",
+            "🚫 *Sorry!* The kitchen closed while you were ordering.\nPlease try again later.",
             parse_mode=ParseMode.MARKDOWN,
         )
         return ConversationHandler.END
@@ -472,7 +543,6 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     room = context.user_data.get("room", "")
     note = context.user_data.get("note", "")
 
-    # ── Place the order ────────────────────────────────────────────────────────
     try:
         order_id = db.create_order(
             user_id      = user.id,
@@ -494,42 +564,36 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     order_row   = db.get_order(order_id)
     order_items = db.get_order_items(order_id)
 
-    class FakeRow(dict):
-        def __getitem__(self, key): return super().__getitem__(key)
-        def get(self, key, default=None): return super().get(key, default)
-
-    fake = FakeRow(dict(order_row))
+    fake = dict(order_row)
     fake.update({
         "username":   user.username,
         "first_name": user.first_name,
         "last_name":  user.last_name,
     })
 
-    admin_kb = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("✅ Accept",  callback_data=f"admin:accept:{order_id}"),
-            InlineKeyboardButton("❌ Reject",  callback_data=f"admin:reject:{order_id}"),
-        ],
-        [InlineKeyboardButton("🚚 Delivered", callback_data=f"admin:deliver:{order_id}")],
-    ])
-
     try:
         await context.bot.send_message(
             chat_id      = ADMIN_ID,
             text         = admin_order_text(fake, order_items),
-            reply_markup = admin_kb,
+            reply_markup = _pending_admin_kb(order_id),
             parse_mode   = ParseMode.MARKDOWN,
         )
     except Exception as e:
         logger.error("Failed to notify admin: %s", e)
 
-    # ── Confirm to user ────────────────────────────────────────────────────────
+    # ── Confirm to customer ────────────────────────────────────────────────────
     await query.edit_message_text(
         f"✅ *Order #{order_id} placed!*\n\n"
         "Your order has been sent to the kitchen. 🍵\n"
-        "You'll get a notification once it's accepted.",
+        "Please choose your *payment method* below 👇",
         parse_mode=ParseMode.MARKDOWN,
     )
+
+    # ── Send payment request ───────────────────────────────────────────────────
+    from payment import send_payment_request
+    total = sum(e["qty"] * e["item"]["price"] for e in cart)
+    await send_payment_request(context, user.id, order_id, total)
+
     context.user_data.pop("cart", None)
     context.user_data.pop("room", None)
     context.user_data.pop("note", None)
@@ -561,16 +625,14 @@ async def _repeat_last_order(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return MENU
 
-    # Reconstruct cart from order_items
     items = db.get_order_items(last["id"])
     cart  = []
     for row in items:
-        item_key = row["item_key"]
-        if item_key not in MENU_ITEMS:
+        if row["item_key"] not in MENU_ITEMS:
             continue
         cart.append({
-            "item_key": item_key,
-            "item":     MENU_ITEMS[item_key],
+            "item_key": row["item_key"],
+            "item":     MENU_ITEMS[row["item_key"]],
             "qty":      row["quantity"],
         })
 
@@ -592,7 +654,7 @@ async def _show_favorites(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     favs    = db.get_favorites(user_id)
 
     if not favs:
-        text = (
+        text    = (
             "⭐ *Your Favorites*\n\n"
             "You haven't saved any favorites yet.\n"
             "Order items to add them here!"
@@ -602,7 +664,7 @@ async def _show_favorites(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             [InlineKeyboardButton("⬅️ Back",      callback_data="back:main")],
         ]
     else:
-        text = "⭐ *Your Favorites*\n\nTap an item to add it to your cart:"
+        text    = "⭐ *Your Favorites*\n\nTap an item to add it to your cart:"
         buttons = [
             [InlineKeyboardButton(
                 f"{MENU_ITEMS.get(f['item_key'], {}).get('emoji', '🍽')} {f['item_name']}",
@@ -613,27 +675,23 @@ async def _show_favorites(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         buttons.append([InlineKeyboardButton("⬅️ Back", callback_data="back:main")])
 
     await query.edit_message_text(
-        text,
-        reply_markup=InlineKeyboardMarkup(buttons),
-        parse_mode=ParseMode.MARKDOWN,
+        text, reply_markup=InlineKeyboardMarkup(buttons), parse_mode=ParseMode.MARKDOWN,
     )
     return MENU
 
 
 async def handle_fav_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Add a favourite item to cart and show the cart."""
     query = update.callback_query
     await query.answer()
-    key = query.data.removeprefix(CB_FAV_ORDER_PFX)
+    key   = query.data.removeprefix(CB_FAV_ORDER_PFX)
 
     if key not in MENU_ITEMS:
         await query.edit_message_text("⚠️ Item no longer available.")
         return MENU
 
     item = MENU_ITEMS[key]
-    context.user_data.setdefault("pending_item", {"item_key": key, "item": item})
+    context.user_data["pending_item"] = {"item_key": key, "item": item}
 
-    # Ask quantity before adding to cart
     buttons = [
         [InlineKeyboardButton(str(q), callback_data=f"{CB_QTY_PFX}{q}")]
         for q in QUANTITY_OPTIONS
@@ -641,7 +699,8 @@ async def handle_fav_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     buttons.append([InlineKeyboardButton("⬅️ Back", callback_data="back:products")])
 
     await query.edit_message_text(
-        f"🔢 *How many {item['name']}?*",
+        f"🔢 *How many {item['emoji']} {item['name']}?*\n\n"
+        f"Tap a button or *type a number* (1–{MAX_QTY}):",
         reply_markup=InlineKeyboardMarkup(buttons),
         parse_mode=ParseMode.MARKDOWN,
     )
@@ -655,9 +714,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.pop("room", None)
     context.user_data.pop("note", None)
     context.user_data.pop("pending_item", None)
-    await update.message.reply_text(
-        "❌ Cancelled. Type /start to begin again."
-    )
+    await update.message.reply_text("❌ Cancelled. Type /start to begin again.")
     return ConversationHandler.END
 
 
@@ -676,6 +733,8 @@ def build_user_conversation() -> ConversationHandler:
             ],
             SELECT_QTY: [
                 CallbackQueryHandler(handle_qty_selection),
+                # Allow typing a number
+                MessageHandler(filters.TEXT & ~filters.COMMAND, handle_qty_text),
             ],
             CART: [
                 CallbackQueryHandler(handle_cart_action),
@@ -688,7 +747,7 @@ def build_user_conversation() -> ConversationHandler:
                 CallbackQueryHandler(handle_note_skip, pattern=f"^{CB_NOTE_SKIP}$"),
             ],
             CONFIRM: [
-                CallbackQueryHandler(handle_confirm, pattern=f"^confirm:"),
+                CallbackQueryHandler(handle_confirm, pattern=r"^confirm:"),
             ],
         },
         fallbacks=[CommandHandler("cancel", cancel)],

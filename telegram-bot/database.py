@@ -6,7 +6,7 @@ All tables are created automatically on first run.
 import sqlite3
 import logging
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date
 from typing import Optional
 
 from config import DB_PATH, DEFAULT_KITCHEN_OPEN
@@ -36,7 +36,7 @@ def get_conn():
 # ── Schema ─────────────────────────────────────────────────────────────────────
 
 def init_db() -> None:
-    """Create all tables if they don't exist yet."""
+    """Create all tables and columns if they don't exist yet."""
     with get_conn() as conn:
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS users (
@@ -48,18 +48,19 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS orders (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id      INTEGER NOT NULL,
-                item_key     TEXT    NOT NULL,
-                item_name    TEXT    NOT NULL,
-                quantity     INTEGER NOT NULL,
-                price_each   INTEGER NOT NULL,
-                total        INTEGER NOT NULL,
-                room_number  TEXT    NOT NULL,
-                special_note TEXT    DEFAULT '',
-                status       TEXT    DEFAULT 'pending',
-                created_at   TEXT    DEFAULT (datetime('now','localtime')),
-                updated_at   TEXT    DEFAULT (datetime('now','localtime')),
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id        INTEGER NOT NULL,
+                item_key       TEXT    NOT NULL,
+                item_name      TEXT    NOT NULL,
+                quantity       INTEGER NOT NULL,
+                price_each     INTEGER NOT NULL,
+                total          INTEGER NOT NULL,
+                room_number    TEXT    NOT NULL,
+                special_note   TEXT    DEFAULT '',
+                status         TEXT    DEFAULT 'pending',
+                payment_method TEXT    DEFAULT '',
+                created_at     TEXT    DEFAULT (datetime('now','localtime')),
+                updated_at     TEXT    DEFAULT (datetime('now','localtime')),
                 FOREIGN KEY (user_id) REFERENCES users(user_id)
             );
 
@@ -88,6 +89,13 @@ def init_db() -> None:
                 value TEXT NOT NULL
             );
         """)
+
+        # Add payment_method column to existing DBs that pre-date this column
+        try:
+            conn.execute("ALTER TABLE orders ADD COLUMN payment_method TEXT DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+
         # Seed default settings
         conn.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
@@ -123,7 +131,7 @@ def create_order(user_id: int, cart: list[dict],
     """
     total = sum(entry["qty"] * entry["item"]["price"] for entry in cart)
 
-    # Build summary columns for the orders table header row
+    # Build summary columns for the orders header row
     if len(cart) == 1:
         item_key   = cart[0]["item_key"]
         item_name  = cart[0]["item"]["name"]
@@ -146,7 +154,6 @@ def create_order(user_id: int, cart: list[dict],
               total, room_number, special_note))
         order_id = cursor.lastrowid
 
-        # Insert individual line items
         for entry in cart:
             conn.execute("""
                 INSERT INTO order_items
@@ -172,13 +179,12 @@ def get_order(order_id: int) -> Optional[sqlite3.Row]:
 
 
 def get_order_items(order_id: int) -> list[sqlite3.Row]:
-    """Return all line items for an order."""
+    """Return all line items for an order (falls back to header row for legacy orders)."""
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM order_items WHERE order_id = ? ORDER BY id",
             (order_id,),
         ).fetchall()
-        # Fall back to the order header row for legacy single-item orders
         if not rows:
             order = conn.execute(
                 "SELECT item_key, item_name, quantity, price_each, total AS subtotal "
@@ -195,6 +201,14 @@ def update_order_status(order_id: int, status: str) -> None:
                SET status = ?, updated_at = datetime('now','localtime')
              WHERE id = ?
         """, (status, order_id))
+
+
+def set_payment_method(order_id: int, method: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE orders SET payment_method = ? WHERE id = ?",
+            (method, order_id),
+        )
 
 
 def get_user_orders(user_id: int, limit: int = 10) -> list[sqlite3.Row]:
@@ -218,7 +232,6 @@ def get_user_last_order(user_id: int) -> Optional[sqlite3.Row]:
 
 
 def count_active_orders(user_id: int) -> int:
-    """Count pending + accepted orders for a user."""
     with get_conn() as conn:
         row = conn.execute("""
             SELECT COUNT(*) AS cnt FROM orders
@@ -288,7 +301,6 @@ def get_today_stats() -> dict:
 # ── Favorites ──────────────────────────────────────────────────────────────────
 
 def add_favorite(user_id: int, item_key: str, item_name: str) -> bool:
-    """Return True if added, False if already exists."""
     try:
         with get_conn() as conn:
             conn.execute(

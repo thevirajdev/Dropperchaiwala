@@ -1,0 +1,2 @@
+- [Chat callback naming](chat-callback-naming.md) — chat callbacks use reply_to_admin / reply_to_customer (not reply_admin / reply_customer); direction matters for auth checks
+- [Payment message type tracking](payment-message-type.md) — track which orders received a photo vs text payment message; edit_message_caption vs edit_message_text must match the original send
