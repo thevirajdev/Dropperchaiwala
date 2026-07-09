@@ -4,7 +4,6 @@ utils.py — Shared formatting and validation helpers.
 
 import re
 import sqlite3
-from datetime import datetime
 from typing import Optional
 
 from config import MENU_ITEMS, ROOM_NUMBER_PATTERN
@@ -24,14 +23,12 @@ def escape_md(text: str) -> str:
 # ── Room number validation ─────────────────────────────────────────────────────
 
 def is_valid_room(room: str) -> bool:
-    """Return True if the room number matches the expected pattern."""
     return bool(re.fullmatch(ROOM_NUMBER_PATTERN, room.strip(), re.IGNORECASE))
 
 
-# ── Display helpers ────────────────────────────────────────────────────────────
+# ── Menu text ──────────────────────────────────────────────────────────────────
 
 def menu_text() -> str:
-    """Return a nicely formatted menu string."""
     lines = ["📋 *DROPPER Chai Wala Menu*\n"]
     for item in MENU_ITEMS.values():
         lines.append(f"  {item['emoji']} {item['name']} — ₹{item['price']}")
@@ -39,35 +36,57 @@ def menu_text() -> str:
     return "\n".join(lines)
 
 
-def order_summary_text(
-    item_name: str,
-    quantity: int,
-    price_each: int,
-    room: str,
-    note: str,
-) -> str:
-    """Return the confirmation card shown to the user before they confirm."""
-    total = quantity * price_each
+# ── Cart summary (shown to customer before confirming) ────────────────────────
+
+def cart_summary_text(cart: list[dict], room: str, note: str) -> str:
+    """
+    cart format: [{"item_key": str, "item": {"name", "price", "emoji"}, "qty": int}]
+    """
+    lines = ["🧾 *Order Confirmation*\n"]
+    total = 0
+    for entry in cart:
+        item     = entry["item"]
+        subtotal = entry["qty"] * item["price"]
+        total   += subtotal
+        lines.append(
+            f"  {item['emoji']} {item['name']} ×{entry['qty']} = ₹{subtotal}"
+        )
+
     escaped_note = escape_md(note) if note else ""
-    note_line = f"📝 *Special Note:* {escaped_note}" if escaped_note else "📝 *Special Note:* _(none)_"
-    return (
-        "🧾 *Order Confirmation*\n\n"
-        f"🛍 *Item:* {item_name}\n"
-        f"🔢 *Quantity:* {quantity}\n"
-        f"💰 *Price:* ₹{price_each} × {quantity} = *₹{total}*\n"
-        f"🏠 *Room:* {room.upper()}\n"
-        f"{note_line}"
-    )
+    note_line    = f"📝 *Note:* {escaped_note}" if escaped_note else "📝 *Note:* _(none)_"
+
+    lines += [
+        f"\n💰 *Total: ₹{total}*",
+        f"🏠 *Room:* {escape_md(room.upper())}",
+        note_line,
+    ]
+    return "\n".join(lines)
 
 
-def admin_order_text(order: sqlite3.Row, user: Optional[sqlite3.Row] = None) -> str:
-    """Return the admin notification message for a new order."""
-    first = escape_md(order["first_name"] or "")
-    last  = escape_md(order["last_name"]  or "")
+# ── Admin order notification ───────────────────────────────────────────────────
+
+def admin_order_text(order, order_items: list) -> str:
+    """
+    order      : dict-like with user_id, username, first_name, last_name,
+                 room_number, special_note, total, created_at, id
+    order_items: list of sqlite3.Row / dict with item_name, quantity,
+                 price_each, subtotal
+    """
+    first     = escape_md(order["first_name"] or "")
+    last      = escape_md(order["last_name"]  or "")
     full_name = f"{first} {last}".strip() or "Unknown"
-    raw_username = order.get("username") or ""
-    username = f"@{escape_md(raw_username)}" if raw_username else "_(no username)_"
-    note = escape_md(order["special_note"]) if order["special_note"] else "_(none)_"
+    raw_uname = order.get("username") or ""
+    username  = f"@{escape_md(raw_uname)}" if raw_uname else "_(no username)_"
+    note      = escape_md(order["special_note"]) if order["special_note"] else "_(none)_"
+
+    # Build items block
+    items_lines = []
+    for row in order_items:
+        items_lines.append(
+            f"  • {row['item_name']} ×{row['quantity']}"
+            f" = ₹{row['subtotal']}"
+        )
+    items_block = "\n".join(items_lines) if items_lines else "  (details unavailable)"
 
     return (
         "🛎 *NEW ORDER*\n\n"
@@ -75,36 +94,26 @@ def admin_order_text(order: sqlite3.Row, user: Optional[sqlite3.Row] = None) -> 
         f"  Name: {full_name}\n"
         f"  Username: {username}\n"
         f"  Telegram ID: `{order['user_id']}`\n\n"
-        "🛍 *Order Details*\n"
-        f"  Item: {order['item_name']}\n"
-        f"  Quantity: {order['quantity']}\n"
-        f"  Total: ₹{order['total']}\n\n"
+        "🛍 *Items*\n"
+        f"{items_block}\n\n"
+        f"💰 *Total: ₹{order['total']}*\n"
         f"🏠 *Room:* {order['room_number'].upper()}\n"
-        f"📝 *Special Note:* {note}\n"
+        f"📝 *Note:* {note}\n"
         f"🕐 *Time:* {order['created_at']}\n"
         f"🔖 *Order ID:* #{order['id']}"
     )
 
 
+# ── My Orders list row ─────────────────────────────────────────────────────────
+
 def order_status_emoji(status: str) -> str:
-    return {
-        "pending": "⏳",
-        "accepted": "✅",
-        "delivered": "🎉",
-        "rejected": "❌",
-    }.get(status, "❓")
+    return {"pending": "⏳", "accepted": "✅", "delivered": "🎉", "rejected": "❌"}.get(status, "❓")
 
 
-def format_order_row(order: sqlite3.Row) -> str:
-    """One-line summary of an order for the My Orders list."""
+def format_order_row(order) -> str:
     emoji = order_status_emoji(order["status"])
-    ts = order["created_at"][:16]  # "YYYY-MM-DD HH:MM"
+    ts    = order["created_at"][:16]
     return (
         f"{emoji} *#{order['id']}* — {order['item_name']} ×{order['quantity']}"
-        f" | ₹{order['total']} | {ts}"
-        f" | _{order['status'].capitalize()}_"
+        f" | ₹{order['total']} | {ts} | _{order['status'].capitalize()}_"
     )
-
-
-def now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")

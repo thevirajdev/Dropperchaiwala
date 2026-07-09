@@ -63,6 +63,17 @@ def init_db() -> None:
                 FOREIGN KEY (user_id) REFERENCES users(user_id)
             );
 
+            CREATE TABLE IF NOT EXISTS order_items (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id    INTEGER NOT NULL,
+                item_key    TEXT    NOT NULL,
+                item_name   TEXT    NOT NULL,
+                quantity    INTEGER NOT NULL,
+                price_each  INTEGER NOT NULL,
+                subtotal    INTEGER NOT NULL,
+                FOREIGN KEY (order_id) REFERENCES orders(id)
+            );
+
             CREATE TABLE IF NOT EXISTS favorites (
                 id        INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id   INTEGER NOT NULL,
@@ -102,11 +113,29 @@ def upsert_user(user_id: int, username: Optional[str],
 
 # ── Order helpers ──────────────────────────────────────────────────────────────
 
-def create_order(user_id: int, item_key: str, item_name: str,
-                 quantity: int, price_each: int,
+def create_order(user_id: int, cart: list[dict],
                  room_number: str, special_note: str = "") -> int:
-    """Insert a new order and return its id."""
-    total = quantity * price_each
+    """
+    Insert a new order with multiple line items and return the order id.
+
+    cart format:
+        [{"item_key": str, "item": {"name": str, "price": int, ...}, "qty": int}, ...]
+    """
+    total = sum(entry["qty"] * entry["item"]["price"] for entry in cart)
+
+    # Build summary columns for the orders table header row
+    if len(cart) == 1:
+        item_key   = cart[0]["item_key"]
+        item_name  = cart[0]["item"]["name"]
+        quantity   = cart[0]["qty"]
+        price_each = cart[0]["item"]["price"]
+    else:
+        item_key   = "multi"
+        parts      = [f"{e['item']['name']} ×{e['qty']}" for e in cart]
+        item_name  = ", ".join(parts[:2]) + (f" +{len(parts)-2} more" if len(parts) > 2 else "")
+        quantity   = sum(e["qty"] for e in cart)
+        price_each = 0
+
     with get_conn() as conn:
         cursor = conn.execute("""
             INSERT INTO orders
@@ -115,7 +144,24 @@ def create_order(user_id: int, item_key: str, item_name: str,
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """, (user_id, item_key, item_name, quantity, price_each,
               total, room_number, special_note))
-        return cursor.lastrowid
+        order_id = cursor.lastrowid
+
+        # Insert individual line items
+        for entry in cart:
+            conn.execute("""
+                INSERT INTO order_items
+                    (order_id, item_key, item_name, quantity, price_each, subtotal)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                order_id,
+                entry["item_key"],
+                entry["item"]["name"],
+                entry["qty"],
+                entry["item"]["price"],
+                entry["qty"] * entry["item"]["price"],
+            ))
+
+        return order_id
 
 
 def get_order(order_id: int) -> Optional[sqlite3.Row]:
@@ -123,6 +169,23 @@ def get_order(order_id: int) -> Optional[sqlite3.Row]:
         return conn.execute(
             "SELECT * FROM orders WHERE id = ?", (order_id,)
         ).fetchone()
+
+
+def get_order_items(order_id: int) -> list[sqlite3.Row]:
+    """Return all line items for an order."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM order_items WHERE order_id = ? ORDER BY id",
+            (order_id,),
+        ).fetchall()
+        # Fall back to the order header row for legacy single-item orders
+        if not rows:
+            order = conn.execute(
+                "SELECT item_key, item_name, quantity, price_each, total AS subtotal "
+                "FROM orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            return [order] if order else []
+        return rows
 
 
 def update_order_status(order_id: int, status: str) -> None:
@@ -192,8 +255,8 @@ def get_today_stats() -> dict:
     with get_conn() as conn:
         row = conn.execute("""
             SELECT
-                COUNT(*)                                          AS total,
-                COALESCE(SUM(total), 0)                           AS revenue,
+                COUNT(*)                                               AS total,
+                COALESCE(SUM(total), 0)                                AS revenue,
                 SUM(CASE WHEN status = 'pending'   THEN 1 ELSE 0 END) AS pending,
                 SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS completed,
                 SUM(CASE WHEN status = 'rejected'  THEN 1 ELSE 0 END) AS rejected
@@ -202,22 +265,23 @@ def get_today_stats() -> dict:
         """, (today,)).fetchone()
 
         top_row = conn.execute("""
-            SELECT item_name, SUM(quantity) AS qty
-              FROM orders
-             WHERE date(created_at) = ?
-             GROUP BY item_key
+            SELECT oi.item_name, SUM(oi.quantity) AS qty
+              FROM order_items oi
+              JOIN orders o ON oi.order_id = o.id
+             WHERE date(o.created_at) = ?
+             GROUP BY oi.item_key
              ORDER BY qty DESC
              LIMIT 1
         """, (today,)).fetchone()
 
     return {
-        "total": row["total"] or 0,
-        "revenue": row["revenue"] or 0,
-        "pending": row["pending"] or 0,
+        "total":     row["total"]     or 0,
+        "revenue":   row["revenue"]   or 0,
+        "pending":   row["pending"]   or 0,
         "completed": row["completed"] or 0,
-        "rejected": row["rejected"] or 0,
-        "top_item": top_row["item_name"] if top_row else "N/A",
-        "top_qty": top_row["qty"] if top_row else 0,
+        "rejected":  row["rejected"]  or 0,
+        "top_item":  top_row["item_name"] if top_row else "N/A",
+        "top_qty":   top_row["qty"]       if top_row else 0,
     }
 
 
