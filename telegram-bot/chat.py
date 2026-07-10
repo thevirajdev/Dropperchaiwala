@@ -17,6 +17,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from config import ADMIN_ID
+from utils import escape_mdv2
 
 logger = logging.getLogger(__name__)
 
@@ -87,15 +88,8 @@ async def forward_chat_message(update: Update, context) -> None:
     role       = session["role"]          # "admin" or "customer"
     text       = update.message.text or ""
 
-    # Escape Markdown special chars in user text
-    safe_text = (
-        text
-        .replace("\\", "\\\\")
-        .replace("_", "\\_")
-        .replace("*", "\\*")
-        .replace("`", "\\`")
-        .replace("[", "\\[")
-    )
+    # Escape ALL MarkdownV2 special chars in user text
+    safe_text = escape_mdv2(text)
 
     if role == "admin":
         # Admin → Customer: reply button lets customer send back to admin

@@ -19,6 +19,16 @@ def escape_md(text: str) -> str:
     return _MD_SPECIAL.sub(r"\\\1", str(text))
 
 
+# MarkdownV2 requires escaping: _ * [ ] ( ) ~ ` > # + - = | { } . ! \
+_MDV2_SPECIAL = re.compile(r"([_*\[\]()~`>#+\-=|{}.!\\])")
+
+def escape_mdv2(text: str) -> str:
+    """Escape ALL MarkdownV2 special characters in user-supplied strings."""
+    if not text:
+        return text
+    return _MDV2_SPECIAL.sub(r"\\\1", str(text))
+
+
 # ── Room number validation ─────────────────────────────────────────────────────
 
 def is_valid_room(room: str) -> bool:
@@ -96,7 +106,7 @@ def admin_order_text(order, order_items: list) -> str:
         "🛍 *Items*\n"
         f"{items_block}\n\n"
         f"💰 *Total: ₹{order['total']}*\n"
-        f"🏠 *Room:* {order['room_number'].upper()}\n"
+        f"🏠 *Room:* {escape_md(order['room_number'].upper())}\n"
         f"📝 *Note:* {note}\n"
         f"🕐 *Time:* {order['created_at']}\n"
         f"🔖 *Order ID:* #{order['id']}"
