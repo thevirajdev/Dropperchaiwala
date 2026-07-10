@@ -23,12 +23,31 @@ UPI_NAME: str = os.environ.get("UPI_NAME", "DROPPER Chai Wala")
 # name : display name shown to customer
 # price: price in ₹ (integer)
 MENU_ITEMS: dict[str, dict] = {
-    "tea":      {"name": "Tea",          "price": 15, "emoji": "☕"},
-    "coffee":   {"name": "Coffee",       "price": 20, "emoji": "☕"},
-    "special biscuit":  {"name": "special",      "price": 10, "emoji": "🍪"},
-    "good_day": {"name": "Good Day",     "price": 6, "emoji": "🍪"},
-},
-"maggie": {"name": "maggie",     "price": 35, "emoji": "🍜"},
+    "tea": {
+        "name": "Tea",
+        "price": 15,
+        "emoji": "☕"
+    },
+    "coffee": {
+        "name": "Coffee",
+        "price": 20,
+        "emoji": "☕"
+    },
+    "special_biscuit": {
+        "name": "Special Biscuit",
+        "price": 10,
+        "emoji": "🍪"
+    },
+    "good_day": {
+        "name": "Good Day",
+        "price": 6,
+        "emoji": "🍪"
+    },
+    "maggie": {
+        "name": "Maggie",
+        "price": 35,
+        "emoji": "🍜"
+    }
 }
 
 # ── Order settings ─────────────────────────────────────────────────────────────
