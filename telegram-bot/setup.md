@@ -124,5 +124,11 @@ qrcode[pil]==8.0
 
 ## Important notes
 
+- **⚠️ Run only ONE instance at a time.** Telegram allows exactly one polling connection per bot. If you start the bot on AWS while it is also running on Replit (or vice versa), you will get:
+  ```
+  telegram.error.Conflict: terminated by other getUpdates request
+  ```
+  **Stop the Replit workflow first**, then start on your server — or vice versa. The bot now auto-exits with a clear message if it detects a conflict.
+
 - The bot uses **SQLite** (`orders.db` in the `telegram-bot/` directory). On Railway/Render free tier, the filesystem is ephemeral — the DB resets on redeploy. For persistent data, mount a volume (Railway: **Volumes** tab, Render: **Disks**) and point `DB_PATH` env var to the mounted path (e.g. `/data/orders.db`).
 - The admin **must send `/start` to the bot at least once** before the first order so Telegram opens the chat — otherwise "Chat not found" errors occur on first notification.

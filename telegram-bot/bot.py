@@ -8,10 +8,12 @@ Run:
 import asyncio
 import logging
 import sys
+import traceback
 
-from telegram import BotCommand
+from telegram import BotCommand, Update
+from telegram.error import Conflict, NetworkError, TimedOut
 from telegram.ext import (
-    Application, MessageHandler, CallbackQueryHandler, filters,
+    Application, ContextTypes, MessageHandler, CallbackQueryHandler, filters,
 )
 
 from config import BOT_TOKEN
@@ -61,6 +63,45 @@ async def post_init(application: Application) -> None:
 
 # ── Chat message interceptor ───────────────────────────────────────────────────
 
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Global error handler — catches all exceptions raised inside handlers.
+
+    • Conflict (409): another bot instance is polling. Log clearly and exit so
+      this duplicate kills itself instead of spamming retries.
+    • NetworkError / TimedOut: transient connectivity issue, PTB retries automatically.
+    • Anything else: log the full traceback so we can debug it.
+    """
+    err = context.error
+
+    if isinstance(err, Conflict):
+        logger.critical(
+            "409 CONFLICT — another bot instance is already running. "
+            "Stop all other instances (Replit workflow, AWS server, local) "
+            "and keep only ONE running. Shutting this instance down."
+        )
+        sys.exit(1)
+
+    if isinstance(err, (NetworkError, TimedOut)):
+        logger.warning("Transient network error (will retry): %s", err)
+        return
+
+    # For all other errors: log the full traceback
+    tb = "".join(traceback.format_exception(type(err), err, err.__traceback__))
+    logger.error("Unhandled exception in handler:\n%s", tb)
+
+    # Notify user that something went wrong (if the error came from a user action)
+    if isinstance(update, Update) and update.effective_message:
+        try:
+            await update.effective_message.reply_text(
+                "⚠️ An internal error occurred. Please try again or type /start."
+            )
+        except Exception:
+            pass
+
+
+# ── Chat message interceptor ───────────────────────────────────────────────────
+
 async def _maybe_forward_chat(update, context):
     """
     If the sender is in chat mode, forward their message to their partner.
@@ -84,6 +125,9 @@ def main() -> None:
         .post_init(post_init)
         .build()
     )
+
+    # ── Global error handler ───────────────────────────────────────────────────
+    app.add_error_handler(error_handler)
 
     # ── Group 0: admin handlers (most specific patterns first) ─────────────────
     for handler in get_admin_handlers():
