@@ -5,6 +5,7 @@ Run:
     python bot.py
 """
 
+import asyncio
 import logging
 import sys
 
@@ -117,4 +118,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # Python 3.10+ no longer auto-creates an event loop via get_event_loop();
+    # Python 3.14 raises RuntimeError if none exists. Create one explicitly so
+    # python-telegram-bot's internal asyncio.get_event_loop() call always works.
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
     main()
