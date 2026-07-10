@@ -24,9 +24,11 @@ UPI_NAME: str = os.environ.get("UPI_NAME", "DROPPER Chai Wala")
 # price: price in ₹ (integer)
 MENU_ITEMS: dict[str, dict] = {
     "tea":      {"name": "Tea",          "price": 15, "emoji": "☕"},
-    "coffee":   {"name": "Coffee",       "price": 15, "emoji": "☕"},
-    "parle_g":  {"name": "Parle-G",      "price": 10, "emoji": "🍪"},
-    "good_day": {"name": "Good Day",     "price": 20, "emoji": "🍪"},
+    "coffee":   {"name": "Coffee",       "price": 20, "emoji": "☕"},
+    "special biscuit":  {"name": "special",      "price": 10, "emoji": "🍪"},
+    "good_day": {"name": "Good Day",     "price": 6, "emoji": "🍪"},
+},
+"maggie": {"name": "maggie",     "price": 35, "emoji": "🍜"},
 }
 
 # ── Order settings ─────────────────────────────────────────────────────────────
@@ -40,7 +42,7 @@ MAX_QTY: int = 5
 ROOM_NUMBER_PATTERN: str = r"^[A-Za-z0-9]{2,6}$"
 
 # Max active (pending/accepted) orders per user at any time
-MAX_ACTIVE_ORDERS_PER_USER: int = 1
+MAX_ACTIVE_ORDERS_PER_USER: int = 3
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 DB_PATH: str = "orders.db"
