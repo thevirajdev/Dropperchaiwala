@@ -7,7 +7,7 @@ import sqlite3
 import logging
 from contextlib import contextmanager
 from datetime import date
-from typing import Optional
+# typing.Optional removed in favour of X | None (Python 3.10+ / 3.14 preferred)
 
 from config import DB_PATH, DEFAULT_KITCHEN_OPEN
 
@@ -106,8 +106,8 @@ def init_db() -> None:
 
 # ── User helpers ───────────────────────────────────────────────────────────────
 
-def upsert_user(user_id: int, username: Optional[str],
-                first_name: Optional[str], last_name: Optional[str]) -> None:
+def upsert_user(user_id: int, username: str | None,
+                first_name: str | None, last_name: str | None) -> None:
     with get_conn() as conn:
         conn.execute("""
             INSERT INTO users (user_id, username, first_name, last_name)
@@ -171,7 +171,7 @@ def create_order(user_id: int, cart: list[dict],
         return order_id
 
 
-def get_order(order_id: int) -> Optional[sqlite3.Row]:
+def get_order(order_id: int) -> sqlite3.Row | None:
     with get_conn() as conn:
         return conn.execute(
             "SELECT * FROM orders WHERE id = ?", (order_id,)
@@ -232,7 +232,7 @@ def get_user_orders(user_id: int, limit: int = 10) -> list[sqlite3.Row]:
         """, (user_id, limit)).fetchall()
 
 
-def get_user_last_order(user_id: int) -> Optional[sqlite3.Row]:
+def get_user_last_order(user_id: int) -> sqlite3.Row | None:
     with get_conn() as conn:
         return conn.execute("""
             SELECT * FROM orders

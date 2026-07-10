@@ -4,7 +4,6 @@ utils.py — Shared formatting and validation helpers.
 
 import re
 import sqlite3
-from typing import Optional
 
 from config import MENU_ITEMS, ROOM_NUMBER_PATTERN
 
