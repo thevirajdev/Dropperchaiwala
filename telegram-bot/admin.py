@@ -198,15 +198,28 @@ async def admin_dashboard_callback(update: Update, context: ContextTypes.DEFAULT
         return
 
     if data == "admin:report":
-        stats = db.get_today_stats()
+        today  = db.get_today_stats()
+        alltime = db.get_all_time_stats()
         text  = (
-            "📈 *Daily Sales Report*\n\n"
-            f"📦 Orders Today   : {stats['total']}\n"
-            f"💰 Revenue        : ₹{stats['revenue']}\n"
-            f"🏆 Most Ordered   : {stats['top_item']} ({stats['top_qty']} sold)\n"
-            f"⏳ Pending        : {stats['pending']}\n"
-            f"✅ Completed      : {stats['completed']}\n"
-            f"❌ Rejected       : {stats['rejected']}"
+            "📈 *Sales Report*\n\n"
+
+            "🗓 *Today*\n"
+            f"  Orders     : {today['total']}\n"
+            f"  Revenue    : ₹{today['revenue']}\n"
+            f"  💵 Cash    : ₹{today['cash_revenue']}\n"
+            f"  📲 Online  : ₹{today['online_revenue']}\n"
+            f"  ⏳ Pending : {today['pending']}\n"
+            f"  ✅ Done    : {today['completed']}\n"
+            f"  ❌ Rejected: {today['rejected']}\n"
+            f"  🏆 Top Item: {today['top_item']} ({today['top_qty']} sold)\n\n"
+
+            "📊 *All Time*\n"
+            f"  Total Orders : {alltime['total']}\n"
+            f"  Total Revenue: ₹{alltime['revenue']}\n"
+            f"  💵 Cash      : ₹{alltime['cash_revenue']}\n"
+            f"  📲 Online    : ₹{alltime['online_revenue']}\n"
+            f"  ✅ Delivered : {alltime['completed']}\n"
+            f"  🏆 All-time #1: {alltime['top_item']} ({alltime['top_qty']} sold)"
         )
         await query.edit_message_text(
             text,

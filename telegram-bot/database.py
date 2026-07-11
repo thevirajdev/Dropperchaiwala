@@ -40,11 +40,12 @@ def init_db() -> None:
     with get_conn() as conn:
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS users (
-                user_id     INTEGER PRIMARY KEY,
-                username    TEXT,
-                first_name  TEXT,
-                last_name   TEXT,
-                created_at  TEXT DEFAULT (datetime('now','localtime'))
+                user_id      INTEGER PRIMARY KEY,
+                username     TEXT,
+                first_name   TEXT,
+                last_name    TEXT,
+                group_joined INTEGER NOT NULL DEFAULT 0,
+                created_at   TEXT DEFAULT (datetime('now','localtime'))
             );
 
             CREATE TABLE IF NOT EXISTS orders (
@@ -143,6 +144,7 @@ def init_db() -> None:
             "ALTER TABLE orders ADD COLUMN extra_fee_total INTEGER DEFAULT 0",
             "ALTER TABLE orders ADD COLUMN discount_total INTEGER DEFAULT 0",
             "ALTER TABLE orders ADD COLUMN coupon_code TEXT DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN group_joined INTEGER NOT NULL DEFAULT 0",
         ):
             try:
                 conn.execute(stmt)
@@ -378,7 +380,9 @@ def get_today_stats() -> dict:
                 COALESCE(SUM(total), 0)                                AS revenue,
                 SUM(CASE WHEN status = 'pending'   THEN 1 ELSE 0 END) AS pending,
                 SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS completed,
-                SUM(CASE WHEN status = 'rejected'  THEN 1 ELSE 0 END) AS rejected
+                SUM(CASE WHEN status = 'rejected'  THEN 1 ELSE 0 END) AS rejected,
+                COALESCE(SUM(CASE WHEN payment_method = 'cod' AND status = 'delivered' THEN total ELSE 0 END), 0) AS cash_revenue,
+                COALESCE(SUM(CASE WHEN payment_method = 'upi' AND status = 'delivered' THEN total ELSE 0 END), 0) AS online_revenue
               FROM orders
              WHERE date(created_at) = ?
         """, (today,)).fetchone()
@@ -394,14 +398,66 @@ def get_today_stats() -> dict:
         """, (today,)).fetchone()
 
     return {
-        "total":     row["total"]     or 0,
-        "revenue":   row["revenue"]   or 0,
-        "pending":   row["pending"]   or 0,
-        "completed": row["completed"] or 0,
-        "rejected":  row["rejected"]  or 0,
-        "top_item":  top_row["item_name"] if top_row else "N/A",
-        "top_qty":   top_row["qty"]       if top_row else 0,
+        "total":          row["total"]          or 0,
+        "revenue":        row["revenue"]        or 0,
+        "pending":        row["pending"]        or 0,
+        "completed":      row["completed"]      or 0,
+        "rejected":       row["rejected"]       or 0,
+        "cash_revenue":   row["cash_revenue"]   or 0,
+        "online_revenue": row["online_revenue"] or 0,
+        "top_item":       top_row["item_name"]  if top_row else "N/A",
+        "top_qty":        top_row["qty"]        if top_row else 0,
     }
+
+
+def get_all_time_stats() -> dict:
+    """Returns all-time order stats with COD vs UPI payment breakdown."""
+    with get_conn() as conn:
+        row = conn.execute("""
+            SELECT
+                COUNT(*)                                               AS total,
+                COALESCE(SUM(total), 0)                                AS revenue,
+                SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS completed,
+                COALESCE(SUM(CASE WHEN payment_method = 'cod' AND status = 'delivered' THEN total ELSE 0 END), 0) AS cash_revenue,
+                COALESCE(SUM(CASE WHEN payment_method = 'upi' AND status = 'delivered' THEN total ELSE 0 END), 0) AS online_revenue
+              FROM orders
+        """).fetchone()
+
+        top_row = conn.execute("""
+            SELECT oi.item_name, SUM(oi.quantity) AS qty
+              FROM order_items oi
+              JOIN orders o ON oi.order_id = o.id
+             GROUP BY oi.item_key
+             ORDER BY qty DESC
+             LIMIT 1
+        """).fetchone()
+
+    return {
+        "total":          row["total"]          or 0,
+        "revenue":        row["revenue"]        or 0,
+        "completed":      row["completed"]      or 0,
+        "cash_revenue":   row["cash_revenue"]   or 0,
+        "online_revenue": row["online_revenue"] or 0,
+        "top_item":       top_row["item_name"]  if top_row else "N/A",
+        "top_qty":        top_row["qty"]        if top_row else 0,
+    }
+
+
+# ── Group membership ───────────────────────────────────────────────────────────
+
+def has_joined_group(user_id: int) -> bool:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT group_joined FROM users WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return bool(row["group_joined"]) if row else False
+
+
+def set_group_joined(user_id: int) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET group_joined = 1 WHERE user_id = ?", (user_id,)
+        )
 
 
 # ── Favorites ──────────────────────────────────────────────────────────────────

@@ -117,9 +117,51 @@ def _main_menu_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
+_GROUP_USERNAME = "@xchaiwala"
+
+_JOIN_KEYBOARD = InlineKeyboardMarkup([[
+    InlineKeyboardButton("🔗 Join the Group", url="https://t.me/xchaiwala"),
+    InlineKeyboardButton("✅ I've Joined",    callback_data="check_joined"),
+]])
+
+
+async def _check_group_member(bot, user_id: int) -> bool:
+    """Return True if user is a member/admin/creator of the required group."""
+    try:
+        member = await bot.get_chat_member(chat_id=_GROUP_USERNAME, user_id=user_id)
+        return member.status in ("member", "administrator", "creator", "restricted")
+    except Exception:
+        # If we can't check (bot not in group, etc.), let the user through
+        return True
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = update.effective_user
     db.upsert_user(user.id, user.username, user.first_name, user.last_name)
+
+    # ── One-time group membership gate ─────────────────────────────────────────
+    if not db.has_joined_group(user.id):
+        is_member = await _check_group_member(context.bot, user.id)
+        if is_member:
+            db.set_group_joined(user.id)
+        else:
+            msg = (
+                "👋 *Welcome!*\n\n"
+                "To use DROPPER Chai Wala, please join our Telegram group first:\n\n"
+                f"📢 {_GROUP_USERNAME}\n\n"
+                "After joining, press *✅ I've Joined* below."
+            )
+            if update.message:
+                await update.message.reply_text(
+                    msg, reply_markup=_JOIN_KEYBOARD, parse_mode=ParseMode.MARKDOWN,
+                )
+            else:
+                query = update.callback_query
+                await query.answer()
+                await query.edit_message_text(
+                    msg, reply_markup=_JOIN_KEYBOARD, parse_mode=ParseMode.MARKDOWN,
+                )
+            return ConversationHandler.END
 
     if not db.is_kitchen_open():
         msg = "🚫 *Sorry!*\n\nKitchen is currently *closed*.\nPlease order later. 🙏"
@@ -145,6 +187,31 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             text, reply_markup=_main_menu_keyboard(), parse_mode=ParseMode.MARKDOWN,
         )
     return MENU
+
+
+async def handle_check_joined(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handles the '✅ I've Joined' button — re-checks group membership."""
+    query = update.callback_query
+    await query.answer()
+    user = query.from_user
+
+    is_member = await _check_group_member(context.bot, user.id)
+    if is_member:
+        db.set_group_joined(user.id)
+        # Proceed straight to the main menu
+        text = (
+            "☕ *Welcome to DROPPER Chai Wala!*\n"
+            "_Room Delivery Only_ 🚪\n\n"
+            "What would you like to do?"
+        )
+        await query.edit_message_text(
+            text, reply_markup=_main_menu_keyboard(), parse_mode=ParseMode.MARKDOWN,
+        )
+    else:
+        await query.answer(
+            "❌ You haven't joined yet! Please join @xchaiwala first.",
+            show_alert=True,
+        )
 
 
 # ── Main menu callbacks ────────────────────────────────────────────────────────

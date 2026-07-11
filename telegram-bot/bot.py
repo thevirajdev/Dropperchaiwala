@@ -18,7 +18,7 @@ from telegram.ext import (
 
 from config import BOT_TOKEN
 from database import init_db
-from handlers import build_user_conversation
+from handlers import build_user_conversation, handle_check_joined
 from admin import get_admin_handlers
 from admin_extras import (
     handle_menu_callback, handle_fee_callback, handle_coupon_callback, handle_pending_text,
@@ -167,6 +167,12 @@ def main() -> None:
             handle_chat_callback,
             pattern=r"^chat:(start|reply_to_admin|reply_to_customer|stop)(?::\d+)?$",
         ),
+        group=0,
+    )
+
+    # ── Group 0: group-join verification button ────────────────────────────────
+    app.add_handler(
+        CallbackQueryHandler(handle_check_joined, pattern=r"^check_joined$"),
         group=0,
     )
 
