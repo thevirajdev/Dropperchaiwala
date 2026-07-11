@@ -197,9 +197,19 @@ def main() -> None:
     # ── Group 0: user ordering ConversationHandler ─────────────────────────────
     app.add_handler(build_user_conversation(), group=0)
 
-    # ── Group 1: chat message forwarder (lower priority — catches everything) ──
+    # ── Group 1: chat message forwarder (lower priority — catches text + attachments) ──
+    _CHAT_MEDIA = (
+        filters.TEXT & ~filters.COMMAND
+        | filters.PHOTO
+        | filters.Document.ALL
+        | filters.VOICE
+        | filters.VIDEO
+        | filters.VIDEO_NOTE
+        | filters.Sticker.ALL
+        | filters.AUDIO
+    )
     app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, _maybe_forward_chat),
+        MessageHandler(_CHAT_MEDIA, _maybe_forward_chat),
         group=1,
     )
 

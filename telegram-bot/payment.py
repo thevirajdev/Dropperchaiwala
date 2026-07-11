@@ -8,7 +8,7 @@ from io import BytesIO
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from config import UPI_ID, UPI_NAME
+from config import UPI_NAME
 from utils import remember_customer_button_msg
 
 logger = logging.getLogger(__name__)
@@ -16,20 +16,20 @@ logger = logging.getLogger(__name__)
 
 # ── QR generation ──────────────────────────────────────────────────────────────
 
-def _upi_url(amount: int, order_id: int) -> str:
+def _upi_url(upi_id: str, amount: int, order_id: int) -> str:
     name = UPI_NAME.replace(" ", "%20")
     note = f"DROPPER%20Order%20{order_id}"
-    return f"upi://pay?pa={UPI_ID}&pn={name}&am={amount}&cu=INR&tn={note}"
+    return f"upi://pay?pa={upi_id}&pn={name}&am={amount}&cu=INR&tn={note}"
 
 
-def generate_upi_qr(amount: int, order_id: int) -> BytesIO | None:
+def generate_upi_qr(upi_id: str, amount: int, order_id: int) -> BytesIO | None:
     """Return a PNG BytesIO of the UPI QR code, or None if unavailable."""
-    if not UPI_ID:
+    if not upi_id:
         return None
     try:
         import qrcode                                       # noqa: PLC0415
         qr = qrcode.QRCode(version=1, box_size=10, border=4)
-        qr.add_data(_upi_url(amount, order_id))
+        qr.add_data(_upi_url(upi_id, amount, order_id))
         qr.make(fit=True)
         img = qr.make_image(fill_color="black", back_color="white")
         buf = BytesIO()
@@ -53,24 +53,40 @@ async def send_payment_request(
     amount: int,
 ) -> None:
     """Send a payment request to the customer with QR + UPI/COD buttons."""
-    keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ I've Paid via UPI", callback_data=f"pay:upi:{order_id}")],
-        [InlineKeyboardButton("💵 Cash on Delivery",  callback_data=f"pay:cod:{order_id}")],
-    ])
+    import database as db
 
-    qr_buf = generate_upi_qr(amount, order_id)
+    upi_id      = db.get_upi_id()
+    cod_enabled = db.is_cod_enabled()
+
+    buttons = []
+    if upi_id:
+        buttons.append([InlineKeyboardButton("✅ I've Paid via UPI", callback_data=f"pay:upi:{order_id}")])
+    if cod_enabled:
+        buttons.append([InlineKeyboardButton("💵 Cash on Delivery",  callback_data=f"pay:cod:{order_id}")])
+
+    if not buttons:
+        # Fallback: no payment method available — admin should configure at least one
+        buttons.append([InlineKeyboardButton("💵 Cash on Delivery", callback_data=f"pay:cod:{order_id}")])
+
+    keyboard = InlineKeyboardMarkup(buttons)
+
+    qr_buf = generate_upi_qr(upi_id, amount, order_id) if upi_id else None
 
     upi_line = (
-        f"Scan the QR above *or* pay to UPI ID: `{UPI_ID}`\n\n"
-        if UPI_ID else ""
+        f"Scan the QR above *or* pay to UPI ID: `{upi_id}`\n\n"
+        if upi_id else ""
+    )
+    cod_line = (
+        "Or choose 💵 *Cash on Delivery* to pay at the door."
+        if cod_enabled else ""
     )
     body = (
         f"💳 *Payment for Order #{order_id}*\n\n"
         f"Amount: *₹{amount}*\n\n"
         f"{upi_line}"
         "After paying, press ✅ *I've Paid via UPI*.\n"
-        "Or choose 💵 *Cash on Delivery* to pay at the door."
-    )
+        f"{cod_line}"
+    ).strip()
 
     try:
         if qr_buf:
@@ -89,7 +105,6 @@ async def send_payment_request(
                 reply_markup = keyboard,
                 parse_mode   = "Markdown",
             )
-            # _PHOTO_ORDERS does NOT contain order_id → text path in callback
         remember_customer_button_msg(order_id, customer_id, sent.message_id)
     except Exception as e:
         logger.error("Failed to send payment request to %s: %s", customer_id, e)

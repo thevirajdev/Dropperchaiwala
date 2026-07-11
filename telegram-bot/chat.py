@@ -11,6 +11,15 @@ Callback naming convention (unambiguous)
   chat:reply_to_customer:<id> → admin presses "Reply" (sends message TO customer)
   chat:stop                 → ADMIN ONLY — ends the chat and clears both sides.
                                Customers never see an "End Chat" button.
+
+Attachments supported (both directions):
+  • Photos / images
+  • Documents / files
+  • Voice messages
+  • Video messages (video notes)
+  • Stickers
+  • Regular videos
+  • Audio files
 """
 
 import logging
@@ -78,7 +87,7 @@ def _admin_reply_kb(order_id: int) -> InlineKeyboardMarkup:
 async def forward_chat_message(update: Update, context) -> None:
     """
     Called by the global group-1 MessageHandler when user is in chat mode.
-    Forwards the text to the partner with the correct reply keyboard.
+    Forwards the text (or attachment) to the partner with the correct reply keyboard.
     """
     user_id = update.effective_user.id
     session = get_session(user_id)
@@ -88,13 +97,9 @@ async def forward_chat_message(update: Update, context) -> None:
     order_id   = session["order_id"]
     partner_id = session["partner_id"]
     role       = session["role"]          # "admin" or "customer"
-    text       = update.message.text or ""
-
-    # Escape ALL MarkdownV2 special chars in user text
-    safe_text = escape_mdv2(text)
+    msg        = update.message
 
     if role == "admin":
-        # Admin → Customer: plain Reply button only (no End Chat — admin-only action)
         header   = f"💬 *Admin* \\(Order \\#{order_id}\\):"
         reply_kb = _customer_reply_kb(order_id)
         ack_kb   = InlineKeyboardMarkup([[
@@ -102,36 +107,127 @@ async def forward_chat_message(update: Update, context) -> None:
             InlineKeyboardButton("🔚 End Chat",    callback_data="chat:stop"),
         ]])
     else:
-        # Customer → Admin: reply button lets admin send back to customer
         header   = f"💬 *Customer* \\(Order \\#{order_id}\\):"
         reply_kb = _admin_reply_kb(order_id)
         ack_kb   = InlineKeyboardMarkup([[
             InlineKeyboardButton("↩️ Reply Again", callback_data=f"chat:reply_to_admin:{order_id}"),
         ]])
 
-    forward_text = f"{header}\n\n_{safe_text}_"
-
     try:
-        sent = await context.bot.send_message(
-            chat_id      = partner_id,
-            text         = forward_text,
-            reply_markup = reply_kb,
-            parse_mode   = "MarkdownV2",
-        )
+        sent = await _forward_any(context, msg, partner_id, header, reply_kb)
     except Exception as e:
         logger.error("Chat forward failed (user=%s → partner=%s): %s", user_id, partner_id, e)
-        await update.message.reply_text(
+        await msg.reply_text(
             "⚠️ Could not deliver your message. "
             "The other party may need to start the bot first."
         )
         return
 
-    if role == "admin":
-        # Track this as the customer's latest button message so admin can
-        # strip the Reply button when they end the chat or deliver the order.
+    if role == "admin" and sent:
         remember_customer_button_msg(order_id, partner_id, sent.message_id)
 
-    await update.message.reply_text("✅ Message sent.", reply_markup=ack_kb)
+    await msg.reply_text("✅ Message sent.", reply_markup=ack_kb)
+
+
+async def _forward_any(context, msg, partner_id: int, header: str, reply_kb):
+    """
+    Forward any supported message type to partner_id.
+    Returns the sent Message object.
+    """
+    caption = header  # used as caption for media; text messages use a full body
+
+    # ── Photo ──────────────────────────────────────────────────────────────────
+    if msg.photo:
+        cap_extra = f"\n\n_{escape_mdv2(msg.caption or '')}_" if msg.caption else ""
+        return await context.bot.send_photo(
+            chat_id      = partner_id,
+            photo        = msg.photo[-1].file_id,
+            caption      = caption + cap_extra,
+            reply_markup = reply_kb,
+            parse_mode   = "MarkdownV2",
+        )
+
+    # ── Document / file ────────────────────────────────────────────────────────
+    if msg.document:
+        cap_extra = f"\n\n_{escape_mdv2(msg.caption or '')}_" if msg.caption else ""
+        return await context.bot.send_document(
+            chat_id      = partner_id,
+            document     = msg.document.file_id,
+            caption      = caption + cap_extra,
+            reply_markup = reply_kb,
+            parse_mode   = "MarkdownV2",
+        )
+
+    # ── Voice message ──────────────────────────────────────────────────────────
+    if msg.voice:
+        return await context.bot.send_voice(
+            chat_id      = partner_id,
+            voice        = msg.voice.file_id,
+            caption      = caption,
+            reply_markup = reply_kb,
+            parse_mode   = "MarkdownV2",
+        )
+
+    # ── Video note (round video) ────────────────────────────────────────────────
+    if msg.video_note:
+        # video_note doesn't support caption; send header separately
+        await context.bot.send_message(
+            chat_id    = partner_id,
+            text       = caption,
+            parse_mode = "MarkdownV2",
+        )
+        return await context.bot.send_video_note(
+            chat_id      = partner_id,
+            video_note   = msg.video_note.file_id,
+            reply_markup = reply_kb,
+        )
+
+    # ── Sticker ────────────────────────────────────────────────────────────────
+    if msg.sticker:
+        # sticker doesn't support caption; send header separately
+        await context.bot.send_message(
+            chat_id    = partner_id,
+            text       = caption,
+            parse_mode = "MarkdownV2",
+        )
+        return await context.bot.send_sticker(
+            chat_id      = partner_id,
+            sticker      = msg.sticker.file_id,
+            reply_markup = reply_kb,
+        )
+
+    # ── Video ──────────────────────────────────────────────────────────────────
+    if msg.video:
+        cap_extra = f"\n\n_{escape_mdv2(msg.caption or '')}_" if msg.caption else ""
+        return await context.bot.send_video(
+            chat_id      = partner_id,
+            video        = msg.video.file_id,
+            caption      = caption + cap_extra,
+            reply_markup = reply_kb,
+            parse_mode   = "MarkdownV2",
+        )
+
+    # ── Audio ──────────────────────────────────────────────────────────────────
+    if msg.audio:
+        cap_extra = f"\n\n_{escape_mdv2(msg.caption or '')}_" if msg.caption else ""
+        return await context.bot.send_audio(
+            chat_id      = partner_id,
+            audio        = msg.audio.file_id,
+            caption      = caption + cap_extra,
+            reply_markup = reply_kb,
+            parse_mode   = "MarkdownV2",
+        )
+
+    # ── Plain text (fallback) ──────────────────────────────────────────────────
+    text = msg.text or ""
+    safe_text   = escape_mdv2(text)
+    forward_text = f"{header}\n\n_{safe_text}_"
+    return await context.bot.send_message(
+        chat_id      = partner_id,
+        text         = forward_text,
+        reply_markup = reply_kb,
+        parse_mode   = "MarkdownV2",
+    )
 
 
 # ── Callback handler ───────────────────────────────────────────────────────────
@@ -198,7 +294,7 @@ async def handle_chat_callback(update: Update, context) -> None:
         enter_chat(ADMIN_ID, order_id, customer_id, "admin")
         await query.message.reply_text(
             f"💬 *Chat started for Order #{order_id}*\n\n"
-            "Type your message and it will be delivered to the customer.\n"
+            "Type your message or send a photo/file/voice — it will be delivered to the customer.\n"
             "Press *End Chat* when done.",
             parse_mode="Markdown",
         )
@@ -206,13 +302,12 @@ async def handle_chat_callback(update: Update, context) -> None:
 
     # ── Customer replies to admin ──────────────────────────────────────────────
     if action == "reply_to_admin":
-        # Verify caller is the order's customer (not an arbitrary user)
         if user_id != customer_id:
             await query.answer("⛔ Not your order.", show_alert=True)
             return
         enter_chat(user_id, order_id, ADMIN_ID, "customer")
         await query.message.reply_text(
-            f"💬 *Replying to Order #{order_id}*\n\nType your message:",
+            f"💬 *Replying to Order #{order_id}*\n\nType your message or send a photo/file/voice:",
             parse_mode="Markdown",
         )
         return
@@ -224,7 +319,7 @@ async def handle_chat_callback(update: Update, context) -> None:
             return
         enter_chat(ADMIN_ID, order_id, customer_id, "admin")
         await query.message.reply_text(
-            f"💬 *Replying to Order #{order_id}*\n\nType your message:",
+            f"💬 *Replying to Order #{order_id}*\n\nType your message or send a photo/file/voice:",
             parse_mode="Markdown",
         )
         return

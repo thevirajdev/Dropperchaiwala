@@ -78,6 +78,8 @@ def _dashboard_text_and_kb() -> tuple[str, InlineKeyboardMarkup]:
         f"  🏆 Top Item     : {stats['top_item']} ({stats['top_qty']} sold)"
     )
 
+    cod_label = "🔴 Disable COD" if db.is_cod_enabled() else "🟢 Enable COD"
+
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("⏳ View Pending",       callback_data="admin:view:pending")],
         [InlineKeyboardButton("🚚 To Be Delivered",    callback_data="admin:view:accepted")],
@@ -87,6 +89,7 @@ def _dashboard_text_and_kb() -> tuple[str, InlineKeyboardMarkup]:
         [InlineKeyboardButton("🍽 Manage Menu",        callback_data="amenu:list")],
         [InlineKeyboardButton("⚡ Extra Fees",         callback_data="afee:list")],
         [InlineKeyboardButton("🎟 Coupons",            callback_data="acoup:list")],
+        [InlineKeyboardButton("💳 Payment Settings",   callback_data="admin:payment_settings")],
     ])
     return text, keyboard
 
@@ -220,6 +223,57 @@ async def admin_dashboard_callback(update: Update, context: ContextTypes.DEFAULT
         new_state = "🟢 OPEN" if not current else "🔴 CLOSED"
         await query.edit_message_text(
             f"Kitchen is now *{new_state}*.", parse_mode=ParseMode.MARKDOWN,
+        )
+        return
+
+    if data == "admin:payment_settings":
+        upi_id      = db.get_upi_id()
+        cod_status  = "🟢 ON" if db.is_cod_enabled() else "⚪️ OFF"
+        cod_toggle  = "🔴 Disable COD" if db.is_cod_enabled() else "🟢 Enable COD"
+        upi_display = f"`{upi_id}`" if upi_id else "_not set_"
+        text = (
+            "💳 *Payment Settings*\n\n"
+            f"UPI ID: {upi_display}\n"
+            f"Cash on Delivery: {cod_status}"
+        )
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✏️ Change UPI ID",  callback_data="admin:change_upi")],
+            [InlineKeyboardButton(cod_toggle,          callback_data="admin:toggle_cod")],
+            [InlineKeyboardButton("⬅️ Back",           callback_data="admin:back")],
+        ])
+        await query.edit_message_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
+        return
+
+    if data == "admin:toggle_cod":
+        current = db.is_cod_enabled()
+        db.set_cod_enabled(not current)
+        new_state = "🟢 ON" if not current else "⚪️ OFF"
+        cod_toggle = "🔴 Disable COD" if not current else "🟢 Enable COD"
+        upi_id     = db.get_upi_id()
+        upi_display = f"`{upi_id}`" if upi_id else "_not set_"
+        text = (
+            "💳 *Payment Settings*\n\n"
+            f"UPI ID: {upi_display}\n"
+            f"Cash on Delivery: {new_state}"
+        )
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✏️ Change UPI ID", callback_data="admin:change_upi")],
+            [InlineKeyboardButton(cod_toggle,         callback_data="admin:toggle_cod")],
+            [InlineKeyboardButton("⬅️ Back",          callback_data="admin:back")],
+        ])
+        await query.edit_message_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
+        return
+
+    if data == "admin:change_upi":
+        from admin_state import set_pending
+        set_pending(query.from_user.id, "change_upi_id")
+        await query.edit_message_text(
+            "✏️ *Change UPI ID*\n\nType the new UPI ID (e.g. yourname@upi or phone@paytm):\n\n"
+            "_Type_ `none` _to remove the UPI QR and disable UPI payments._",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("⬅️ Back", callback_data="admin:payment_settings"),
+            ]]),
+            parse_mode=ParseMode.MARKDOWN,
         )
         return
 
@@ -433,6 +487,6 @@ def get_admin_handlers():
         ),
         CallbackQueryHandler(
             admin_dashboard_callback,
-            pattern=r"^admin:(view:|report|toggle|back)",
+            pattern=r"^admin:(view:|report|toggle|back|payment_settings|toggle_cod|change_upi)",
         ),
     ]

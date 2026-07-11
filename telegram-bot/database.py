@@ -157,6 +157,15 @@ def init_db() -> None:
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
             ("kitchen_open", "1" if DEFAULT_KITCHEN_OPEN else "0"),
         )
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('cod_enabled', '1')",
+        )
+        # Seed UPI_ID from env/config only on first run (can be overridden via admin)
+        from config import UPI_ID as _DEFAULT_UPI_ID
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('upi_id', ?)",
+            (_DEFAULT_UPI_ID,),
+        )
 
         # Seed menu items from config.py on first run only — after this, the
         # menu lives entirely in the DB and is managed via /admin.
@@ -442,6 +451,36 @@ def set_kitchen_open(open_: bool) -> None:
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('kitchen_open', ?)",
             ("1" if open_ else "0",),
         )
+
+
+def get_setting(key: str, default: str = "") -> str:
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (key, value),
+        )
+
+
+def get_upi_id() -> str:
+    return get_setting("upi_id", "")
+
+
+def set_upi_id(upi_id: str) -> None:
+    set_setting("upi_id", upi_id.strip())
+
+
+def is_cod_enabled() -> bool:
+    return get_setting("cod_enabled", "1") == "1"
+
+
+def set_cod_enabled(enabled: bool) -> None:
+    set_setting("cod_enabled", "1" if enabled else "0")
 
 
 # ── Menu items (fully admin-managed, no code edits needed) ─────────────────────

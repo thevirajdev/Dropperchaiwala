@@ -360,6 +360,21 @@ async def handle_pending_text(update: Update, context: ContextTypes.DEFAULT_TYPE
     step = pending["step"]
     text = (update.message.text or "").strip()
 
+    # ── UPI ID change ────────────────────────────────────────────────────────
+    if step == "change_upi_id":
+        new_upi = text.strip()
+        if new_upi.lower() == "none":
+            db.set_upi_id("")
+            clear_pending(admin_id)
+            await update.message.reply_text("✅ UPI ID removed. UPI payments are now disabled.")
+        else:
+            db.set_upi_id(new_upi)
+            clear_pending(admin_id)
+            await update.message.reply_text(
+                f"✅ UPI ID updated to `{new_upi}`", parse_mode=ParseMode.MARKDOWN,
+            )
+        return
+
     # ── Menu items ───────────────────────────────────────────────────────────
     if step == "menu_add_name":
         set_pending(admin_id, "menu_add_price", name=text)
