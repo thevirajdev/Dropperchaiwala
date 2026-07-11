@@ -9,6 +9,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from config import UPI_ID, UPI_NAME
+from utils import remember_customer_button_msg
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ async def send_payment_request(
 
     try:
         if qr_buf:
-            await context.bot.send_photo(
+            sent = await context.bot.send_photo(
                 chat_id      = customer_id,
                 photo        = qr_buf,
                 caption      = body,
@@ -82,13 +83,14 @@ async def send_payment_request(
             )
             _PHOTO_ORDERS.add(order_id)
         else:
-            await context.bot.send_message(
+            sent = await context.bot.send_message(
                 chat_id      = customer_id,
                 text         = body,
                 reply_markup = keyboard,
                 parse_mode   = "Markdown",
             )
             # _PHOTO_ORDERS does NOT contain order_id → text path in callback
+        remember_customer_button_msg(order_id, customer_id, sent.message_id)
     except Exception as e:
         logger.error("Failed to send payment request to %s: %s", customer_id, e)
 

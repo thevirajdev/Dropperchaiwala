@@ -27,6 +27,7 @@ from admin_state import has_pending
 from telegram.ext.filters import MessageFilter
 from chat import handle_chat_callback, forward_chat_message, is_in_chat
 from payment import handle_payment_callback
+from rating import handle_rating_callback, handle_rating_comment_text, has_pending_comment
 
 # ── Logging ────────────────────────────────────────────────────────────────────
 
@@ -113,6 +114,14 @@ class _HasPendingAdminStep(MessageFilter):
         return bool(user) and has_pending(user.id)
 
 
+class _HasPendingRatingComment(MessageFilter):
+    """Matches only when the sender just rated an order and may add a comment."""
+
+    def filter(self, message):
+        user = message.from_user
+        return bool(user) and has_pending_comment(user.id)
+
+
 # ── Chat message interceptor ───────────────────────────────────────────────────
 
 async def _maybe_forward_chat(update, context):
@@ -166,11 +175,22 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(handle_fee_callback,    pattern=r"^afee:"),  group=0)
     app.add_handler(CallbackQueryHandler(handle_coupon_callback, pattern=r"^acoup:"), group=0)
 
+    # ── Group 0: post-delivery rating callbacks ─────────────────────────────────
+    app.add_handler(CallbackQueryHandler(handle_rating_callback, pattern=r"^rate:(star|skip):"), group=0)
+
     # ── Group 0: admin pending-text dispatcher ──────────────────────────────────
     # Only fires when the admin has an active pending step (see admin_state.py),
     # so it never intercepts updates meant for the customer ordering flow below.
     app.add_handler(
         MessageHandler(filters.TEXT & ~filters.COMMAND & _HasPendingAdminStep(), handle_pending_text),
+        group=0,
+    )
+
+    # ── Group 0: post-delivery rating comment dispatcher ────────────────────────
+    # Only fires for a customer who just tapped a star rating and may add a
+    # free-text comment next — never intercepts normal ordering messages.
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND & _HasPendingRatingComment(), handle_rating_comment_text),
         group=0,
     )
 

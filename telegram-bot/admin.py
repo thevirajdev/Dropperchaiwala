@@ -25,6 +25,7 @@ import database as db
 from config import ADMIN_ID
 from utils import format_order_row, admin_order_text, clear_customer_buttons
 from chat import exit_chat_for_order
+from rating import send_rating_request
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ def _accepted_kb(order_id: int) -> InlineKeyboardMarkup:
             InlineKeyboardButton("🚚 Delivered",       callback_data=f"admin:deliver:{order_id}"),
             InlineKeyboardButton("🗑 Cancel Order",    callback_data=f"admin:cancel:{order_id}"),
         ],
+        [InlineKeyboardButton("📢 Notify: Order Ready", callback_data=f"admin:notify_ready:{order_id}")],
         [InlineKeyboardButton("💬 Chat with Customer", callback_data=f"chat:start:{order_id}")],
     ])
 
@@ -78,6 +80,7 @@ def _dashboard_text_and_kb() -> tuple[str, InlineKeyboardMarkup]:
 
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("⏳ View Pending",       callback_data="admin:view:pending")],
+        [InlineKeyboardButton("🚚 To Be Delivered",    callback_data="admin:view:accepted")],
         [InlineKeyboardButton("📋 Today's Orders",     callback_data="admin:view:today")],
         [InlineKeyboardButton("📈 Sales Report",       callback_data="admin:report")],
         [InlineKeyboardButton(toggle_label,            callback_data="admin:toggle_kitchen")],
@@ -131,6 +134,42 @@ async def admin_dashboard_callback(update: Update, context: ContextTypes.DEFAULT
                 InlineKeyboardButton("🔄 Refresh", callback_data="admin:view:pending"),
                 InlineKeyboardButton("⬅️ Back",    callback_data="admin:back"),
             ]]),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        return
+
+    if data == "admin:view:accepted":
+        orders = db.get_accepted_orders()
+        if not orders:
+            await query.edit_message_text(
+                "🚚 No orders waiting for delivery right now.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("⬅️ Back", callback_data="admin:back"),
+                ]]),
+            )
+            return
+
+        lines = [f"🚚 *To Be Delivered ({len(orders)})*\n"]
+        buttons = []
+        for o in orders:
+            first    = o["first_name"] or ""
+            username = f"@{o['username']}" if o["username"] else str(o["user_id"])
+            lines.append(
+                f"#{o['id']} — {o['item_name']} ×{o['quantity']}"
+                f" | ₹{o['total']} | Room {o['room_number']} | {first} {username}"
+            )
+            buttons.append([
+                InlineKeyboardButton(f"📢 #{o['id']} Ready",    callback_data=f"admin:notify_ready:{o['id']}"),
+                InlineKeyboardButton(f"🚚 #{o['id']} Delivered", callback_data=f"admin:deliver:{o['id']}"),
+            ])
+        buttons.append([
+            InlineKeyboardButton("🔄 Refresh", callback_data="admin:view:accepted"),
+            InlineKeyboardButton("⬅️ Back",    callback_data="admin:back"),
+        ])
+
+        await query.edit_message_text(
+            "\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(buttons),
             parse_mode=ParseMode.MARKDOWN,
         )
         return
@@ -199,6 +238,7 @@ async def admin_order_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
         admin:reject:<id>
         admin:deliver:<id>
         admin:cancel:<id>
+        admin:notify_ready:<id>
     """
     query = update.callback_query
 
@@ -226,6 +266,27 @@ async def admin_order_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
         item_label = f"Order #{order_id} ({len(order_items)} items, Room {order['room_number']})"
 
     original_text = query.message.text or ""
+
+    # ── Notify: order ready for pickup ────────────────────────────────────────
+    if action == "notify_ready":
+        if order["status"] != "accepted":
+            await query.answer(f"Order is {order['status']}, not accepted.", show_alert=True)
+            return
+        try:
+            await context.bot.send_message(
+                chat_id    = customer_id,
+                text       = (
+                    f"📢 *Order #{order_id} is ready!*\n\n"
+                    f"_{item_label}_\n\n"
+                    "Please collect it now. 🍵"
+                ),
+                parse_mode = ParseMode.MARKDOWN,
+            )
+            await query.answer("Customer notified ✅")
+        except Exception as e:
+            logger.warning("Could not notify customer %s: %s", customer_id, e)
+            await query.answer("⚠️ Could not reach customer.", show_alert=True)
+        return
 
     # ── Accept ─────────────────────────────────────────────────────────────────
     if action == "accept":
@@ -312,6 +373,9 @@ async def admin_order_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
         # from the customer's side and end any live chat session for this order.
         await clear_customer_buttons(context.bot, order_id)
         exit_chat_for_order(order_id)
+
+        # Ask for a star rating + optional comment now that delivery is done.
+        await send_rating_request(context, customer_id, order_id)
         return
 
     # ── Cancel (after accept) ──────────────────────────────────────────────────
@@ -365,7 +429,7 @@ def get_admin_handlers():
         CommandHandler("clearorders",  clear_stuck_orders),
         CallbackQueryHandler(
             admin_order_action,
-            pattern=r"^admin:(accept|reject|deliver|cancel):\d+$",
+            pattern=r"^admin:(accept|reject|deliver|cancel|notify_ready):\d+$",
         ),
         CallbackQueryHandler(
             admin_dashboard_callback,

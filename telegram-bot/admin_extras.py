@@ -80,6 +80,7 @@ async def _menu_view(update: Update, context: ContextTypes.DEFAULT_TYPE, item_ke
     buttons = [
         [InlineKeyboardButton("✏️ Edit Name",  callback_data=f"amenu:editname:{item_key}"),
          InlineKeyboardButton("💰 Edit Price", callback_data=f"amenu:editprice:{item_key}")],
+        [InlineKeyboardButton("🙂 Edit Emoji",  callback_data=f"amenu:editemoji:{item_key}")],
         [InlineKeyboardButton(toggle_label,     callback_data=f"amenu:toggle:{item_key}")],
         [InlineKeyboardButton("🗑 Delete",       callback_data=f"amenu:delete:{item_key}")],
         [InlineKeyboardButton("⬅️ Back",         callback_data="amenu:list")],
@@ -120,6 +121,13 @@ async def handle_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         key = data.removeprefix("amenu:editprice:")
         set_pending(query.from_user.id, "menu_edit_price", item_key=key)
         await query.edit_message_text("Type the new price (₹, whole number):",
+                                      reply_markup=_back_kb(f"amenu:view:{key}"))
+        return
+
+    if data.startswith("amenu:editemoji:"):
+        key = data.removeprefix("amenu:editemoji:")
+        set_pending(query.from_user.id, "menu_edit_emoji", item_key=key)
+        await query.edit_message_text("Send the new emoji for this item (just the emoji, e.g. 🍜):",
                                       reply_markup=_back_kb(f"amenu:view:{key}"))
         return
 
@@ -383,6 +391,16 @@ async def handle_pending_text(update: Update, context: ContextTypes.DEFAULT_TYPE
         db.update_menu_item(pending["item_key"], price=int(text))
         clear_pending(admin_id)
         await update.message.reply_text(f"✅ Price updated to ₹{text}")
+        return
+
+    if step == "menu_edit_emoji":
+        emoji = text.strip().split()[0] if text.strip() else ""
+        if not emoji:
+            await update.message.reply_text("⚠️ Please send an emoji, e.g. 🍜")
+            return
+        db.update_menu_item(pending["item_key"], emoji=emoji)
+        clear_pending(admin_id)
+        await update.message.reply_text(f"✅ Emoji updated to {emoji}")
         return
 
     # ── Extra fees ───────────────────────────────────────────────────────────

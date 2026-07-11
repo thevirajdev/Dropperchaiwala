@@ -155,25 +155,25 @@ def format_order_row(order) -> str:
 
 
 # ── Customer button-message tracking ────────────────────────────────────────────
-# Tracks the most recent message sent to a customer that carries a "chat with
-# admin" style inline button, keyed by order_id. Lets us strip that button once
-# the chat ends (admin only) or the order is delivered/closed, without needing
-# the customer to do anything.
+# Tracks EVERY message sent to a customer for an order that carries an inline
+# button (order confirmation "Chat with Admin", payment request "I've Paid" /
+# "Cash on Delivery", and every admin→customer chat forward). All of them must
+# be cleared once the order is delivered or the chat ends, not just the most
+# recent one — otherwise stale buttons (e.g. "Chat with Admin") stay clickable
+# on earlier messages in the conversation history.
 
-_customer_button_msgs: dict[int, tuple[int, int]] = {}  # order_id -> (chat_id, message_id)
+_customer_button_msgs: dict[int, list[tuple[int, int]]] = {}  # order_id -> [(chat_id, message_id), ...]
 
 
 def remember_customer_button_msg(order_id: int, chat_id: int, message_id: int) -> None:
-    _customer_button_msgs[order_id] = (chat_id, message_id)
+    _customer_button_msgs.setdefault(order_id, []).append((chat_id, message_id))
 
 
 async def clear_customer_buttons(bot, order_id: int) -> None:
-    """Remove the inline keyboard from the last button message sent to the customer."""
-    entry = _customer_button_msgs.pop(order_id, None)
-    if not entry:
-        return
-    chat_id, message_id = entry
-    try:
-        await bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=None)
-    except Exception:
-        pass
+    """Remove the inline keyboard from every tracked button message sent to the customer."""
+    entries = _customer_button_msgs.pop(order_id, [])
+    for chat_id, message_id in entries:
+        try:
+            await bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=None)
+        except Exception:
+            pass

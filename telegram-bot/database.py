@@ -125,6 +125,15 @@ def init_db() -> None:
                 used_count INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(code, user_id)
             );
+
+            CREATE TABLE IF NOT EXISTS ratings (
+                order_id   INTEGER PRIMARY KEY,
+                user_id    INTEGER NOT NULL,
+                stars      INTEGER NOT NULL,
+                comment    TEXT    DEFAULT '',
+                created_at TEXT    DEFAULT (datetime('now','localtime')),
+                FOREIGN KEY (order_id) REFERENCES orders(id)
+            );
         """)
 
         # Add columns to existing DBs that pre-date them
@@ -323,6 +332,18 @@ def get_pending_orders() -> list[sqlite3.Row]:
               FROM orders o
               JOIN users  u ON o.user_id = u.user_id
              WHERE o.status = 'pending'
+             ORDER BY o.created_at ASC
+        """).fetchall()
+
+
+def get_accepted_orders() -> list[sqlite3.Row]:
+    """Accepted orders not yet delivered — the admin's 'to be delivered' queue."""
+    with get_conn() as conn:
+        return conn.execute("""
+            SELECT o.*, u.username, u.first_name, u.last_name
+              FROM orders o
+              JOIN users  u ON o.user_id = u.user_id
+             WHERE o.status = 'accepted'
              ORDER BY o.created_at ASC
         """).fetchall()
 
@@ -632,6 +653,27 @@ def record_coupon_usage(code: str, user_id: int) -> None:
             VALUES (?, ?, 1)
             ON CONFLICT(code, user_id) DO UPDATE SET used_count = used_count + 1
         """, (code.upper(), user_id))
+
+
+def add_rating(order_id: int, user_id: int, stars: int, comment: str = "") -> None:
+    with get_conn() as conn:
+        conn.execute("""
+            INSERT INTO ratings (order_id, user_id, stars, comment)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(order_id) DO UPDATE SET
+                stars   = excluded.stars,
+                comment = excluded.comment
+        """, (order_id, user_id, stars, comment))
+
+
+def set_rating_comment(order_id: int, comment: str) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE ratings SET comment = ? WHERE order_id = ?", (comment, order_id))
+
+
+def get_rating(order_id: int) -> sqlite3.Row | None:
+    with get_conn() as conn:
+        return conn.execute("SELECT * FROM ratings WHERE order_id = ?", (order_id,)).fetchone()
 
 
 def validate_coupon(code: str, user_id: int, order_subtotal: int) -> tuple[bool, str, int]:
