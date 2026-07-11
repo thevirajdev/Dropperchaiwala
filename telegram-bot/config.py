@@ -22,6 +22,7 @@ UPI_NAME: str = os.environ.get("UPI_NAME", "DROPPER Chai Wala")
 # Key  : short slug used in callback data (keep alphanumeric + underscore only)
 # name : display name shown to customer
 # price: price in ₹ (integer)
+
 MENU_ITEMS: dict[str, dict] = {
     "tea": {
         "name": "Tea",
@@ -47,6 +48,11 @@ MENU_ITEMS: dict[str, dict] = {
         "name": "Maggie",
         "price": 35,
         "emoji": "🍜"
+    },
+    "cheese_macaroni": {
+        "name": "Cheese Macaroni",
+        "price": 49,
+        "emoji": "🧀"
     }
 }
 
