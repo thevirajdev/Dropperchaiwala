@@ -20,6 +20,11 @@ from config import BOT_TOKEN
 from database import init_db
 from handlers import build_user_conversation
 from admin import get_admin_handlers
+from admin_extras import (
+    handle_menu_callback, handle_fee_callback, handle_coupon_callback, handle_pending_text,
+)
+from admin_state import has_pending
+from telegram.ext.filters import MessageFilter
 from chat import handle_chat_callback, forward_chat_message, is_in_chat
 from payment import handle_payment_callback
 
@@ -100,6 +105,14 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
             pass
 
 
+class _HasPendingAdminStep(MessageFilter):
+    """Matches only when the sender has an active admin pending-input step."""
+
+    def filter(self, message):
+        user = message.from_user
+        return bool(user) and has_pending(user.id)
+
+
 # ── Chat message interceptor ───────────────────────────────────────────────────
 
 async def _maybe_forward_chat(update, context):
@@ -145,6 +158,19 @@ def main() -> None:
             handle_chat_callback,
             pattern=r"^chat:(start|reply_to_admin|reply_to_customer|stop)(?::\d+)?$",
         ),
+        group=0,
+    )
+
+    # ── Group 0: admin menu/fee/coupon management callbacks ────────────────────
+    app.add_handler(CallbackQueryHandler(handle_menu_callback,   pattern=r"^amenu:"), group=0)
+    app.add_handler(CallbackQueryHandler(handle_fee_callback,    pattern=r"^afee:"),  group=0)
+    app.add_handler(CallbackQueryHandler(handle_coupon_callback, pattern=r"^acoup:"), group=0)
+
+    # ── Group 0: admin pending-text dispatcher ──────────────────────────────────
+    # Only fires when the admin has an active pending step (see admin_state.py),
+    # so it never intercepts updates meant for the customer ordering flow below.
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND & _HasPendingAdminStep(), handle_pending_text),
         group=0,
     )
 

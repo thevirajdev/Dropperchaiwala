@@ -23,7 +23,8 @@ from telegram.constants import ParseMode
 
 import database as db
 from config import ADMIN_ID
-from utils import format_order_row, admin_order_text
+from utils import format_order_row, admin_order_text, clear_customer_buttons
+from chat import exit_chat_for_order
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +57,9 @@ def _accepted_kb(order_id: int) -> InlineKeyboardMarkup:
     ])
 
 
-# ── /admin dashboard ───────────────────────────────────────────────────────────
+# ── Dashboard builder (shared by /admin and admin:back) ─────────────────────────
 
-async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not _is_admin(update.effective_user.id):
-        await update.message.reply_text("⛔ Unauthorised.")
-        return
-
+def _dashboard_text_and_kb() -> tuple[str, InlineKeyboardMarkup]:
     stats          = db.get_today_stats()
     kitchen_status = "🟢 OPEN" if db.is_kitchen_open() else "🔴 CLOSED"
     toggle_label   = "🔴 Close Kitchen" if db.is_kitchen_open() else "🟢 Open Kitchen"
@@ -84,8 +81,21 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         [InlineKeyboardButton("📋 Today's Orders",     callback_data="admin:view:today")],
         [InlineKeyboardButton("📈 Sales Report",       callback_data="admin:report")],
         [InlineKeyboardButton(toggle_label,            callback_data="admin:toggle_kitchen")],
+        [InlineKeyboardButton("🍽 Manage Menu",        callback_data="amenu:list")],
+        [InlineKeyboardButton("⚡ Extra Fees",         callback_data="afee:list")],
+        [InlineKeyboardButton("🎟 Coupons",            callback_data="acoup:list")],
     ])
+    return text, keyboard
 
+
+# ── /admin dashboard ───────────────────────────────────────────────────────────
+
+async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_admin(update.effective_user.id):
+        await update.message.reply_text("⛔ Unauthorised.")
+        return
+
+    text, keyboard = _dashboard_text_and_kb()
     await update.message.reply_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
 
 
@@ -175,26 +185,7 @@ async def admin_dashboard_callback(update: Update, context: ContextTypes.DEFAULT
         return
 
     if data == "admin:back":
-        stats          = db.get_today_stats()
-        kitchen_status = "🟢 OPEN" if db.is_kitchen_open() else "🔴 CLOSED"
-        toggle_label   = "🔴 Close Kitchen" if db.is_kitchen_open() else "🟢 Open Kitchen"
-        text = (
-            "🎛 *Admin Dashboard*\n\n"
-            f"Kitchen: {kitchen_status}\n\n"
-            "📊 *Today's Summary*\n"
-            f"  Total Orders   : {stats['total']}\n"
-            f"  Revenue        : ₹{stats['revenue']}\n"
-            f"  ⏳ Pending      : {stats['pending']}\n"
-            f"  ✅ Completed    : {stats['completed']}\n"
-            f"  ❌ Rejected     : {stats['rejected']}\n"
-            f"  🏆 Top Item     : {stats['top_item']} ({stats['top_qty']} sold)"
-        )
-        keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("⏳ View Pending",   callback_data="admin:view:pending")],
-            [InlineKeyboardButton("📋 Today's Orders", callback_data="admin:view:today")],
-            [InlineKeyboardButton("📈 Sales Report",   callback_data="admin:report")],
-            [InlineKeyboardButton(toggle_label,        callback_data="admin:toggle_kitchen")],
-        ])
+        text, keyboard = _dashboard_text_and_kb()
         await query.edit_message_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
         return
 
@@ -316,6 +307,11 @@ async def admin_order_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
             )
         except Exception as e:
             logger.warning("Could not notify customer %s: %s", customer_id, e)
+
+        # Order is done — remove any lingering "Chat with Admin"/"Reply" button
+        # from the customer's side and end any live chat session for this order.
+        await clear_customer_buttons(context.bot, order_id)
+        exit_chat_for_order(order_id)
         return
 
     # ── Cancel (after accept) ──────────────────────────────────────────────────

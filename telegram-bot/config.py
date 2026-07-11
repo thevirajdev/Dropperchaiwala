@@ -1,6 +1,5 @@
 """
 config.py — Central configuration for DROPPER Chai Wala bot.
-Edit MENU_ITEMS to add/remove products without touching any other file.
 """
 
 import os
@@ -18,8 +17,12 @@ ADMIN_ID: int  = int(os.environ["ADMIN_ID"])
 UPI_ID:   str = os.environ.get("UPI_ID",   "aditya65156@okhdfcbank")
 UPI_NAME: str = os.environ.get("UPI_NAME", "DROPPER Chai Wala")
 
-# ── Menu items ─────────────────────────────────────────────────────────────────
-# Key  : short slug used in callback data (keep alphanumeric + underscore only)
+# ── Menu items (seed data only) ──────────────────────────────────────────────────
+# NOTE: The live menu is now stored in the database and managed entirely from
+# Telegram (Admin Dashboard → 🍽 Manage Menu). This dict is ONLY used once, to
+# seed the `menu_items` table the very first time the bot starts against a
+# fresh database. After that, editing this dict has no effect — use the bot.
+# Key  : short slug (kept for the seed row's item_key; new items get auto-slugged)
 # name : display name shown to customer
 # price: price in ₹ (integer)
 

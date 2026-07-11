@@ -5,7 +5,7 @@ utils.py — Shared formatting and validation helpers.
 import re
 import sqlite3
 
-from config import MENU_ITEMS, ROOM_NUMBER_PATTERN
+from config import ROOM_NUMBER_PATTERN
 
 
 # ── Markdown escaping ──────────────────────────────────────────────────────────
@@ -37,9 +37,9 @@ def is_valid_room(room: str) -> bool:
 
 # ── Menu text ──────────────────────────────────────────────────────────────────
 
-def menu_text() -> str:
+def menu_text(menu_items: dict) -> str:
     lines = ["📋 *DROPPER Chai Wala Menu*\n"]
-    for item in MENU_ITEMS.values():
+    for item in menu_items.values():
         lines.append(f"  {item['emoji']} {item['name']} — ₹{item['price']}")
     lines.append("\n_Room delivery only_ 🚪")
     return "\n".join(lines)
@@ -47,25 +47,41 @@ def menu_text() -> str:
 
 # ── Cart summary (shown to customer before confirming) ────────────────────────
 
-def cart_summary_text(cart: list[dict], room: str, note: str) -> str:
+def cart_summary_text(cart: list[dict], room: str, note: str,
+                      extra_fees: list | None = None,
+                      discount_total: int = 0, coupon_code: str = "") -> str:
     """
     cart format: [{"item_key": str, "item": {"name", "price", "emoji"}, "qty": int}]
+    extra_fees  : list of sqlite3.Row/dict with "name" and "amount" (already-enabled fees)
     """
     lines = ["🧾 *Order Confirmation*\n"]
-    total = 0
+    subtotal = 0
     for entry in cart:
         item     = entry["item"]
-        subtotal = entry["qty"] * item["price"]
-        total   += subtotal
+        sub      = entry["qty"] * item["price"]
+        subtotal += sub
         lines.append(
-            f"  {item['emoji']} {item['name']} ×{entry['qty']} = ₹{subtotal}"
+            f"  {item['emoji']} {item['name']} ×{entry['qty']} = ₹{sub}"
         )
+
+    lines.append(f"\n💰 *Subtotal: ₹{subtotal}*")
+
+    extra_fee_total = 0
+    for fee in (extra_fees or []):
+        extra_fee_total += fee["amount"]
+        lines.append(f"➕ {escape_md(fee['name'])}: ₹{fee['amount']}")
+
+    if discount_total > 0:
+        code_label = f" ({escape_md(coupon_code)})" if coupon_code else ""
+        lines.append(f"🎟 Coupon discount{code_label}: −₹{discount_total}")
+
+    grand_total = max(subtotal + extra_fee_total - discount_total, 0)
+    lines.append(f"\n💵 *Grand Total: ₹{grand_total}*")
 
     escaped_note = escape_md(note) if note else ""
     note_line    = f"📝 *Note:* {escaped_note}" if escaped_note else "📝 *Note:* _(none)_"
 
     lines += [
-        f"\n💰 *Total: ₹{total}*",
         f"🏠 *Room:* {escape_md(room.upper())}",
         note_line,
     ]
@@ -97,6 +113,16 @@ def admin_order_text(order, order_items: list) -> str:
         )
     items_block = "\n".join(items_lines) if items_lines else "  (details unavailable)"
 
+    money_lines = [f"💰 *Subtotal: ₹{order.get('subtotal', order['total'])}*"]
+    if order.get("extra_fee_total"):
+        money_lines.append(f"➕ *Extra fees: ₹{order['extra_fee_total']}*")
+    if order.get("discount_total"):
+        coupon = order.get("coupon_code") or ""
+        label  = f" ({escape_md(coupon)})" if coupon else ""
+        money_lines.append(f"🎟 *Discount{label}: −₹{order['discount_total']}*")
+    money_lines.append(f"💵 *Total: ₹{order['total']}*")
+    money_block = "\n".join(money_lines)
+
     return (
         "🛎 *NEW ORDER*\n\n"
         "👤 *Customer*\n"
@@ -105,7 +131,7 @@ def admin_order_text(order, order_items: list) -> str:
         f"  Telegram ID: `{order['user_id']}`\n\n"
         "🛍 *Items*\n"
         f"{items_block}\n\n"
-        f"💰 *Total: ₹{order['total']}*\n"
+        f"{money_block}\n"
         f"🏠 *Room:* {escape_md(order['room_number'].upper())}\n"
         f"📝 *Note:* {note}\n"
         f"🕐 *Time:* {order['created_at']}\n"
@@ -126,3 +152,28 @@ def format_order_row(order) -> str:
         f"{emoji} *#{order['id']}* — {order['item_name']} ×{order['quantity']}"
         f" | ₹{order['total']} | {ts} | _{order['status'].capitalize()}_"
     )
+
+
+# ── Customer button-message tracking ────────────────────────────────────────────
+# Tracks the most recent message sent to a customer that carries a "chat with
+# admin" style inline button, keyed by order_id. Lets us strip that button once
+# the chat ends (admin only) or the order is delivered/closed, without needing
+# the customer to do anything.
+
+_customer_button_msgs: dict[int, tuple[int, int]] = {}  # order_id -> (chat_id, message_id)
+
+
+def remember_customer_button_msg(order_id: int, chat_id: int, message_id: int) -> None:
+    _customer_button_msgs[order_id] = (chat_id, message_id)
+
+
+async def clear_customer_buttons(bot, order_id: int) -> None:
+    """Remove the inline keyboard from the last button message sent to the customer."""
+    entry = _customer_button_msgs.pop(order_id, None)
+    if not entry:
+        return
+    chat_id, message_id = entry
+    try:
+        await bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=None)
+    except Exception:
+        pass

@@ -9,7 +9,8 @@ Callback naming convention (unambiguous)
   chat:start:<id>           → admin initiates from order notification
   chat:reply_to_admin:<id>  → customer presses "Reply" (sends message TO admin)
   chat:reply_to_customer:<id> → admin presses "Reply" (sends message TO customer)
-  chat:stop                 → either party ends; clears both sides
+  chat:stop                 → ADMIN ONLY — ends the chat and clears both sides.
+                               Customers never see an "End Chat" button.
 """
 
 import logging
@@ -17,7 +18,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from config import ADMIN_ID
-from utils import escape_mdv2
+from utils import escape_mdv2, remember_customer_button_msg, clear_customer_buttons
 
 logger = logging.getLogger(__name__)
 
@@ -54,12 +55,13 @@ def is_in_chat(user_id: int) -> bool:
 
 
 # ── Reply-button helpers ───────────────────────────────────────────────────────
+# "End Chat" is an admin-only action — customers never see that button, only
+# a plain "Reply" button so they can keep talking until the admin ends it.
 
 def _customer_reply_kb(order_id: int) -> InlineKeyboardMarkup:
     """Keyboard sent WITH messages that the customer receives (so they can reply to admin)."""
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("↩️ Reply",    callback_data=f"chat:reply_to_admin:{order_id}"),
-        InlineKeyboardButton("🔚 End Chat", callback_data="chat:stop"),
+        InlineKeyboardButton("↩️ Reply", callback_data=f"chat:reply_to_admin:{order_id}"),
     ]])
 
 
@@ -92,7 +94,7 @@ async def forward_chat_message(update: Update, context) -> None:
     safe_text = escape_mdv2(text)
 
     if role == "admin":
-        # Admin → Customer: reply button lets customer send back to admin
+        # Admin → Customer: plain Reply button only (no End Chat — admin-only action)
         header   = f"💬 *Admin* \\(Order \\#{order_id}\\):"
         reply_kb = _customer_reply_kb(order_id)
         ack_kb   = InlineKeyboardMarkup([[
@@ -105,13 +107,12 @@ async def forward_chat_message(update: Update, context) -> None:
         reply_kb = _admin_reply_kb(order_id)
         ack_kb   = InlineKeyboardMarkup([[
             InlineKeyboardButton("↩️ Reply Again", callback_data=f"chat:reply_to_admin:{order_id}"),
-            InlineKeyboardButton("🔚 End Chat",    callback_data="chat:stop"),
         ]])
 
     forward_text = f"{header}\n\n_{safe_text}_"
 
     try:
-        await context.bot.send_message(
+        sent = await context.bot.send_message(
             chat_id      = partner_id,
             text         = forward_text,
             reply_markup = reply_kb,
@@ -125,6 +126,11 @@ async def forward_chat_message(update: Update, context) -> None:
         )
         return
 
+    if role == "admin":
+        # Track this as the customer's latest button message so admin can
+        # strip the Reply button when they end the chat or deliver the order.
+        remember_customer_button_msg(order_id, partner_id, sent.message_id)
+
     await update.message.reply_text("✅ Message sent.", reply_markup=ack_kb)
 
 
@@ -137,21 +143,39 @@ async def handle_chat_callback(update: Update, context) -> None:
     chat:start:<id>              → admin opens chat from order notification
     chat:reply_to_admin:<id>     → customer wants to reply (verify ownership)
     chat:reply_to_customer:<id>  → admin wants to reply (verify admin)
-    chat:stop                    → either party; clears BOTH sides for the order
+    chat:stop                    → ADMIN ONLY; clears BOTH sides for the order
     """
     query = update.callback_query
     await query.answer()
     data    = query.data
     user_id = query.from_user.id
 
-    # ── Stop ───────────────────────────────────────────────────────────────────
+    # ── Stop (admin only) ────────────────────────────────────────────────────────
     if data == "chat:stop":
-        session = get_session(user_id)
+        if user_id != ADMIN_ID:
+            await query.answer("⛔ Only the admin can end this chat.", show_alert=True)
+            return
+
+        session     = get_session(user_id)
+        order_id    = session["order_id"]   if session else None
+        customer_id = session["partner_id"] if session else None
+
         if session:
             exit_chat_for_order(session["order_id"])
         else:
             exit_chat(user_id)
+
         await query.message.reply_text("🔚 Chat ended.")
+
+        if order_id and customer_id:
+            await clear_customer_buttons(context.bot, order_id)
+            try:
+                await context.bot.send_message(
+                    chat_id = customer_id,
+                    text    = "🔚 The admin has ended this chat.",
+                )
+            except Exception as e:
+                logger.warning("Could not notify customer %s of chat end: %s", customer_id, e)
         return
 
     parts    = data.split(":")

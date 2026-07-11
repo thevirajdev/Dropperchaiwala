@@ -9,6 +9,7 @@ Conversation states
   CART           : reviewing cart — add more / remove / checkout
   ENTER_ROOM     : typing room number
   ENTER_NOTE     : typing optional special note
+  ENTER_COUPON   : optionally entering a coupon code
   CONFIRM        : reviewing full order & confirming
 """
 
@@ -23,16 +24,16 @@ from telegram.ext import (
 from telegram.constants import ParseMode
 
 import database as db
-from config import MENU_ITEMS, QUANTITY_OPTIONS, MAX_QTY, MAX_ACTIVE_ORDERS_PER_USER
+from config import QUANTITY_OPTIONS, MAX_QTY, MAX_ACTIVE_ORDERS_PER_USER
 from utils import (
     is_valid_room, menu_text, cart_summary_text,
-    admin_order_text, format_order_row,
+    admin_order_text, format_order_row, remember_customer_button_msg,
 )
 
 logger = logging.getLogger(__name__)
 
 # ── Conversation states ────────────────────────────────────────────────────────
-MENU, SELECT_PRODUCT, SELECT_QTY, CART, ENTER_ROOM, ENTER_NOTE, CONFIRM = range(7)
+MENU, SELECT_PRODUCT, SELECT_QTY, CART, ENTER_ROOM, ENTER_NOTE, ENTER_COUPON, CONFIRM = range(8)
 
 # ── Callback data constants ────────────────────────────────────────────────────
 CB_MENU_ORDER     = "menu:order"
@@ -51,10 +52,34 @@ CB_CART_CLEAR     = "cart:clear"
 CB_CART_REMOVE    = "cart:rm:"      # + item_key
 
 CB_NOTE_SKIP      = "note:skip"
+CB_COUPON_SKIP    = "coupon:skip"
 CB_CONFIRM_YES    = "confirm:yes"
 CB_CONFIRM_NO     = "confirm:no"
 
 CB_FAV_ORDER_PFX  = "fav:order:"
+
+
+def _compute_totals(cart: list[dict], coupon: dict | None) -> dict:
+    """
+    Returns {"subtotal", "extra_fees" (rows), "extra_fee_total",
+             "discount_total", "coupon_code", "grand_total"}.
+    `coupon`, if present, is {"code": str, "discount": int} pre-validated
+    against the subtotal at the time it was entered.
+    """
+    subtotal        = sum(e["qty"] * e["item"]["price"] for e in cart)
+    extra_fees      = db.get_enabled_extra_fees()
+    extra_fee_total = sum(f["amount"] for f in extra_fees)
+    discount_total  = coupon["discount"] if coupon else 0
+    coupon_code     = coupon["code"] if coupon else ""
+    grand_total     = max(subtotal + extra_fee_total - discount_total, 0)
+    return {
+        "subtotal":        subtotal,
+        "extra_fees":      extra_fees,
+        "extra_fee_total": extra_fee_total,
+        "discount_total":  discount_total,
+        "coupon_code":     coupon_code,
+        "grand_total":     grand_total,
+    }
 
 
 # ── Admin keyboard builders (imported by admin.py too) ─────────────────────────
@@ -131,7 +156,7 @@ async def _handle_menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     if data == CB_MENU_MENU:
         await query.edit_message_text(
-            menu_text(),
+            menu_text(db.get_menu_items()),
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("⬅️ Back", callback_data="back:main")
             ]]),
@@ -212,12 +237,13 @@ async def _show_product_list(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await update.message.reply_text(text, reply_markup=kb)
         return MENU
 
+    menu_items = db.get_menu_items()
     buttons = [
         [InlineKeyboardButton(
             f"{v['emoji']} {v['name']} — ₹{v['price']}",
             callback_data=f"{CB_PRODUCT_PFX}{k}",
         )]
-        for k, v in MENU_ITEMS.items()
+        for k, v in menu_items.items()
     ]
     if cart:
         buttons.append([InlineKeyboardButton("⬅️ Back to Cart", callback_data="back:cart")])
@@ -243,10 +269,11 @@ async def handle_product_selection(update: Update, context: ContextTypes.DEFAULT
         return await _show_cart(update, context)
 
     key = data.removeprefix(CB_PRODUCT_PFX)
-    if key not in MENU_ITEMS:
+    menu_items = db.get_menu_items()
+    if key not in menu_items:
         return SELECT_PRODUCT
 
-    item = MENU_ITEMS[key]
+    item = menu_items[key]
     context.user_data["pending_item"] = {"item_key": key, "item": item}
 
     buttons = [
@@ -475,24 +502,73 @@ async def handle_room_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 async def handle_note_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data["note"] = update.message.text.strip()
-    return await _show_confirmation(update, context)
+    return await _ask_coupon(update, context)
 
 
 async def handle_note_skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     await query.answer()
     context.user_data["note"] = ""
+    return await _ask_coupon(update, context)
+
+
+# ── Coupon code ────────────────────────────────────────────────────────────────
+
+async def _ask_coupon(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    context.user_data["coupon"] = None
+    text = "🎟 *Have a coupon code?*\n\nType it below, or press *Skip*."
+    kb   = InlineKeyboardMarkup([[
+        InlineKeyboardButton("⏭ Skip", callback_data=CB_COUPON_SKIP)
+    ]])
+    if update.callback_query:
+        await update.callback_query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    else:
+        await update.message.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    return ENTER_COUPON
+
+
+async def handle_coupon_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    code    = update.message.text.strip().upper()
+    cart    = context.user_data.get("cart", [])
+    subtotal = sum(e["qty"] * e["item"]["price"] for e in cart)
+
+    ok, message, discount = db.validate_coupon(code, update.effective_user.id, subtotal)
+    if not ok:
+        await update.message.reply_text(
+            f"{message}\n\nTry another code or press Skip.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("⏭ Skip", callback_data=CB_COUPON_SKIP)
+            ]]),
+        )
+        return ENTER_COUPON
+
+    context.user_data["coupon"] = {"code": code, "discount": discount}
+    await update.message.reply_text(f"{message} (−₹{discount})")
+    return await _show_confirmation(update, context)
+
+
+async def handle_coupon_skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    await query.answer()
+    context.user_data["coupon"] = None
     return await _show_confirmation(update, context)
 
 
 # ── Confirmation card ──────────────────────────────────────────────────────────
 
 async def _show_confirmation(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    cart = context.user_data.get("cart", [])
-    room = context.user_data.get("room", "?")
-    note = context.user_data.get("note", "")
+    cart   = context.user_data.get("cart", [])
+    room   = context.user_data.get("room", "?")
+    note   = context.user_data.get("note", "")
+    coupon = context.user_data.get("coupon")
 
-    text = cart_summary_text(cart, room, note)
+    totals = _compute_totals(cart, coupon)
+    text = cart_summary_text(
+        cart, room, note,
+        extra_fees      = totals["extra_fees"],
+        discount_total  = totals["discount_total"],
+        coupon_code     = totals["coupon_code"],
+    )
     kb   = InlineKeyboardMarkup([
         [InlineKeyboardButton("✅ Confirm Order", callback_data=CB_CONFIRM_YES)],
         [InlineKeyboardButton("❌ Cancel",        callback_data=CB_CONFIRM_NO)],
@@ -514,6 +590,7 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         context.user_data.pop("cart", None)
         context.user_data.pop("room", None)
         context.user_data.pop("note", None)
+        context.user_data.pop("coupon", None)
         await query.edit_message_text("❌ Order cancelled. Use /start to go back to the menu.")
         return ConversationHandler.END
 
@@ -540,15 +617,20 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await query.edit_message_text("Something went wrong. Please /start again.")
         return ConversationHandler.END
 
-    room = context.user_data.get("room", "")
-    note = context.user_data.get("note", "")
+    room   = context.user_data.get("room", "")
+    note   = context.user_data.get("note", "")
+    coupon = context.user_data.get("coupon")
+    totals = _compute_totals(cart, coupon)
 
     try:
         order_id = db.create_order(
-            user_id      = user.id,
-            cart         = cart,
-            room_number  = room,
-            special_note = note,
+            user_id         = user.id,
+            cart            = cart,
+            room_number     = room,
+            special_note    = note,
+            extra_fee_total = totals["extra_fee_total"],
+            discount_total  = totals["discount_total"],
+            coupon_code     = totals["coupon_code"],
         )
     except Exception as e:
         logger.error("Failed to create order for user %s: %s", user.id, e)
@@ -557,6 +639,9 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         context.user_data.pop("cart", None)
         return ConversationHandler.END
+
+    if totals["coupon_code"]:
+        db.record_coupon_usage(totals["coupon_code"], user.id)
 
     # ── Notify admin ───────────────────────────────────────────────────────────
     from config import ADMIN_ID
@@ -582,7 +667,7 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         logger.error("Failed to notify admin: %s", e)
 
     # ── Confirm to customer ────────────────────────────────────────────────────
-    await query.edit_message_text(
+    sent_msg = await query.edit_message_text(
         f"✅ *Order #{order_id} placed!*\n\n"
         "Your order has been sent to the kitchen. 🍵\n\n"
         "Please choose your *payment method* below 👇\n"
@@ -595,15 +680,17 @@ async def handle_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         ]]),
         parse_mode=ParseMode.MARKDOWN,
     )
+    if sent_msg:
+        remember_customer_button_msg(order_id, user.id, sent_msg.message_id)
 
     # ── Send payment request ───────────────────────────────────────────────────
     from payment import send_payment_request
-    total = sum(e["qty"] * e["item"]["price"] for e in cart)
-    await send_payment_request(context, user.id, order_id, total)
+    await send_payment_request(context, user.id, order_id, totals["grand_total"])
 
     context.user_data.pop("cart", None)
     context.user_data.pop("room", None)
     context.user_data.pop("note", None)
+    context.user_data.pop("coupon", None)
     return ConversationHandler.END
 
 
@@ -632,14 +719,15 @@ async def _repeat_last_order(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return MENU
 
+    menu_items = db.get_menu_items()
     items = db.get_order_items(last["id"])
     cart  = []
     for row in items:
-        if row["item_key"] not in MENU_ITEMS:
+        if row["item_key"] not in menu_items:
             continue
         cart.append({
             "item_key": row["item_key"],
-            "item":     MENU_ITEMS[row["item_key"]],
+            "item":     menu_items[row["item_key"]],
             "qty":      row["quantity"],
         })
 
@@ -647,9 +735,10 @@ async def _repeat_last_order(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await query.edit_message_text("⚠️ Last order items are no longer available.")
         return MENU
 
-    context.user_data["cart"] = cart
-    context.user_data["room"] = last["room_number"]
-    context.user_data["note"] = last["special_note"] or ""
+    context.user_data["cart"]   = cart
+    context.user_data["room"]   = last["room_number"]
+    context.user_data["note"]   = last["special_note"] or ""
+    context.user_data["coupon"] = None
     return await _show_confirmation(update, context)
 
 
@@ -671,10 +760,11 @@ async def _show_favorites(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             [InlineKeyboardButton("⬅️ Back",      callback_data="back:main")],
         ]
     else:
+        menu_items = db.get_menu_items()
         text    = "⭐ *Your Favorites*\n\nTap an item to add it to your cart:"
         buttons = [
             [InlineKeyboardButton(
-                f"{MENU_ITEMS.get(f['item_key'], {}).get('emoji', '🍽')} {f['item_name']}",
+                f"{menu_items.get(f['item_key'], {}).get('emoji', '🍽')} {f['item_name']}",
                 callback_data=f"{CB_FAV_ORDER_PFX}{f['item_key']}",
             )]
             for f in favs
@@ -691,12 +781,13 @@ async def handle_fav_order(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     query = update.callback_query
     await query.answer()
     key   = query.data.removeprefix(CB_FAV_ORDER_PFX)
+    menu_items = db.get_menu_items()
 
-    if key not in MENU_ITEMS:
+    if key not in menu_items:
         await query.edit_message_text("⚠️ Item no longer available.")
         return MENU
 
-    item = MENU_ITEMS[key]
+    item = menu_items[key]
     context.user_data["pending_item"] = {"item_key": key, "item": item}
 
     buttons = [
@@ -720,6 +811,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.pop("cart", None)
     context.user_data.pop("room", None)
     context.user_data.pop("note", None)
+    context.user_data.pop("coupon", None)
     context.user_data.pop("pending_item", None)
     await update.message.reply_text("❌ Cancelled. Type /start to begin again.")
     return ConversationHandler.END
@@ -752,6 +844,10 @@ def build_user_conversation() -> ConversationHandler:
             ENTER_NOTE: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, handle_note_text),
                 CallbackQueryHandler(handle_note_skip, pattern=f"^{CB_NOTE_SKIP}$"),
+            ],
+            ENTER_COUPON: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, handle_coupon_text),
+                CallbackQueryHandler(handle_coupon_skip, pattern=f"^{CB_COUPON_SKIP}$"),
             ],
             CONFIRM: [
                 CallbackQueryHandler(handle_confirm, pattern=r"^confirm:"),
