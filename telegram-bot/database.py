@@ -135,6 +135,13 @@ def init_db() -> None:
                 created_at TEXT    DEFAULT (datetime('now','localtime')),
                 FOREIGN KEY (order_id) REFERENCES orders(id)
             );
+
+            CREATE TABLE IF NOT EXISTS blocked_users (
+                user_id       INTEGER PRIMARY KEY,
+                reason        TEXT    NOT NULL DEFAULT '',
+                blocked_until TEXT,
+                blocked_at    TEXT    DEFAULT (datetime('now','localtime'))
+            );
         """)
 
         # Add columns to existing DBs that pre-date them
@@ -376,11 +383,11 @@ def get_today_stats() -> dict:
     with get_conn() as conn:
         row = conn.execute("""
             SELECT
-                COUNT(*)                                               AS total,
-                COALESCE(SUM(total), 0)                                AS revenue,
-                SUM(CASE WHEN status = 'pending'   THEN 1 ELSE 0 END) AS pending,
-                SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS completed,
-                SUM(CASE WHEN status = 'rejected'  THEN 1 ELSE 0 END) AS rejected,
+                COUNT(*)                                                                    AS total,
+                COALESCE(SUM(CASE WHEN status = 'delivered' THEN total ELSE 0 END), 0)     AS revenue,
+                SUM(CASE WHEN status = 'pending'   THEN 1 ELSE 0 END)                      AS pending,
+                SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END)                      AS completed,
+                SUM(CASE WHEN status = 'rejected'  THEN 1 ELSE 0 END)                      AS rejected,
                 COALESCE(SUM(CASE WHEN payment_method = 'cod' AND status = 'delivered' THEN total ELSE 0 END), 0) AS cash_revenue,
                 COALESCE(SUM(CASE WHEN payment_method = 'upi' AND status = 'delivered' THEN total ELSE 0 END), 0) AS online_revenue
               FROM orders
@@ -415,9 +422,9 @@ def get_all_time_stats() -> dict:
     with get_conn() as conn:
         row = conn.execute("""
             SELECT
-                COUNT(*)                                               AS total,
-                COALESCE(SUM(total), 0)                                AS revenue,
-                SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS completed,
+                COUNT(*)                                                                AS total,
+                COALESCE(SUM(CASE WHEN status = 'delivered' THEN total ELSE 0 END), 0) AS revenue,
+                SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END)                  AS completed,
                 COALESCE(SUM(CASE WHEN payment_method = 'cod' AND status = 'delivered' THEN total ELSE 0 END), 0) AS cash_revenue,
                 COALESCE(SUM(CASE WHEN payment_method = 'upi' AND status = 'delivered' THEN total ELSE 0 END), 0) AS online_revenue
               FROM orders
@@ -441,6 +448,60 @@ def get_all_time_stats() -> dict:
         "top_item":       top_row["item_name"]  if top_row else "N/A",
         "top_qty":        top_row["qty"]        if top_row else 0,
     }
+
+
+# ── Blocked users ──────────────────────────────────────────────────────────────
+
+def block_user(user_id: int, reason: str, duration_code: str) -> None:
+    """Block a user. duration_code: '1h','6h','24h','7d','30d','perm'"""
+    from datetime import datetime, timedelta
+    delta_map = {
+        "1h":   timedelta(hours=1),
+        "6h":   timedelta(hours=6),
+        "24h":  timedelta(hours=24),
+        "7d":   timedelta(days=7),
+        "30d":  timedelta(days=30),
+        "perm": None,
+    }
+    delta = delta_map.get(duration_code)
+    blocked_until = (datetime.now() + delta).isoformat() if delta else None
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO blocked_users (user_id, reason, blocked_until) VALUES (?, ?, ?)",
+            (user_id, reason, blocked_until),
+        )
+
+
+def unblock_user(user_id: int) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM blocked_users WHERE user_id = ?", (user_id,))
+
+
+def is_user_blocked(user_id: int) -> "dict | None":
+    """Returns block record if user is currently blocked, else None."""
+    from datetime import datetime
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM blocked_users WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        if not row:
+            return None
+        if row["blocked_until"]:
+            if datetime.now() > datetime.fromisoformat(row["blocked_until"]):
+                conn.execute("DELETE FROM blocked_users WHERE user_id = ?", (user_id,))
+                return None
+        return dict(row)
+
+
+def get_blocked_users() -> list:
+    with get_conn() as conn:
+        return conn.execute("""
+            SELECT b.user_id, b.reason, b.blocked_until, b.blocked_at,
+                   u.username, u.first_name
+              FROM blocked_users b
+              LEFT JOIN users u ON b.user_id = u.user_id
+             ORDER BY b.blocked_at DESC
+        """).fetchall()
 
 
 # ── Group membership ───────────────────────────────────────────────────────────

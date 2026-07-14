@@ -45,6 +45,7 @@ def _pending_kb(order_id: int) -> InlineKeyboardMarkup:
             InlineKeyboardButton("❌ Reject",         callback_data=f"admin:reject:{order_id}"),
         ],
         [InlineKeyboardButton("💬 Chat with Customer", callback_data=f"chat:start:{order_id}")],
+        [InlineKeyboardButton("🚫 Block User",         callback_data=f"ablk:order:{order_id}")],
     ])
 
 
@@ -56,6 +57,7 @@ def _accepted_kb(order_id: int) -> InlineKeyboardMarkup:
         ],
         [InlineKeyboardButton("📢 Notify: Order Ready", callback_data=f"admin:notify_ready:{order_id}")],
         [InlineKeyboardButton("💬 Chat with Customer", callback_data=f"chat:start:{order_id}")],
+        [InlineKeyboardButton("🚫 Block User",          callback_data=f"ablk:order:{order_id}")],
     ])
 
 
@@ -90,6 +92,7 @@ def _dashboard_text_and_kb() -> tuple[str, InlineKeyboardMarkup]:
         [InlineKeyboardButton("⚡ Extra Fees",         callback_data="afee:list")],
         [InlineKeyboardButton("🎟 Coupons",            callback_data="acoup:list")],
         [InlineKeyboardButton("💳 Payment Settings",   callback_data="admin:payment_settings")],
+        [InlineKeyboardButton("🚫 Block Users",        callback_data="ablk:list")],
     ])
     return text, keyboard
 
@@ -349,7 +352,7 @@ async def admin_order_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 ),
                 parse_mode = ParseMode.MARKDOWN,
             )
-            await query.answer("Customer notified ✅")
+            await query.answer("✅ Customer notified!", show_alert=True)
         except Exception as e:
             logger.warning("Could not notify customer %s: %s", customer_id, e)
             await query.answer("⚠️ Could not reach customer.", show_alert=True)

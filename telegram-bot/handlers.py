@@ -139,6 +139,25 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = update.effective_user
     db.upsert_user(user.id, user.username, user.first_name, user.last_name)
 
+    # ── Block gate ──────────────────────────────────────────────────────────────
+    block_info = db.is_user_blocked(user.id)
+    if block_info:
+        until_str = block_info["blocked_until"]
+        if until_str:
+            until_display = until_str[:16].replace("T", " ")
+            block_msg = f"🚫 *You are blocked until {until_display}.*"
+        else:
+            block_msg = "🚫 *You have been blocked from using this service.*"
+        if block_info.get("reason"):
+            block_msg += f"\n\nReason: _{block_info['reason']}_"
+        if update.message:
+            await update.message.reply_text(block_msg, parse_mode=ParseMode.MARKDOWN)
+        else:
+            query = update.callback_query
+            await query.answer()
+            await query.edit_message_text(block_msg, parse_mode=ParseMode.MARKDOWN)
+        return ConversationHandler.END
+
     # ── One-time group membership gate ─────────────────────────────────────────
     if not db.has_joined_group(user.id):
         is_member = await _check_group_member(context.bot, user.id)
@@ -172,8 +191,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         return ConversationHandler.END
 
     text = (
-        "☕ *Welcome to DROPPER Chai Wala!*\n"
-        "_Room Delivery Only_ 🚪\n\n"
+        "☕ *Welcome to DROPPER Chai Wala!*\n\n"
         "What would you like to do?"
     )
     if update.message:
@@ -200,8 +218,7 @@ async def handle_check_joined(update: Update, context: ContextTypes.DEFAULT_TYPE
         db.set_group_joined(user.id)
         # Proceed straight to the main menu
         text = (
-            "☕ *Welcome to DROPPER Chai Wala!*\n"
-            "_Room Delivery Only_ 🚪\n\n"
+            "☕ *Welcome to DROPPER Chai Wala!*\n\n"
             "What would you like to do?"
         )
         await query.edit_message_text(
@@ -237,7 +254,6 @@ async def _handle_menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE
             "• Press *Order Now* to place an order.\n"
             "• Add *multiple items* to your cart before checkout.\n"
             "• Quantity: tap a button *or type any number* (max 5).\n"
-            "• Only *room delivery* is available.\n"
             "• You may have *1 active order* at a time.\n"
             "• Use *Repeat Last* to quickly reorder.\n"
             "• Save items with *⭐ Favorites*.\n\n"

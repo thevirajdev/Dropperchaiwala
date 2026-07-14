@@ -21,7 +21,8 @@ from database import init_db
 from handlers import build_user_conversation, handle_check_joined
 from admin import get_admin_handlers
 from admin_extras import (
-    handle_menu_callback, handle_fee_callback, handle_coupon_callback, handle_pending_text,
+    handle_menu_callback, handle_fee_callback, handle_coupon_callback,
+    handle_block_callback, handle_pending_text,
 )
 from admin_state import has_pending
 from telegram.ext.filters import MessageFilter
@@ -129,8 +130,12 @@ async def _maybe_forward_chat(update, context):
     If the sender is in chat mode, forward their message to their partner.
     This handler sits at group=1, so the ConversationHandler (group=0) takes
     priority — if the user is mid-order they won't accidentally trigger chat.
+    Skip forwarding if the admin has a pending input step (e.g. editing a
+    menu emoji) to avoid the message going to both the pending handler and chat.
     """
     if update.message and is_in_chat(update.effective_user.id):
+        if has_pending(update.effective_user.id):
+            return
         await forward_chat_message(update, context)
 
 
@@ -176,10 +181,11 @@ def main() -> None:
         group=0,
     )
 
-    # ── Group 0: admin menu/fee/coupon management callbacks ────────────────────
+    # ── Group 0: admin menu/fee/coupon/block management callbacks ──────────────
     app.add_handler(CallbackQueryHandler(handle_menu_callback,   pattern=r"^amenu:"), group=0)
     app.add_handler(CallbackQueryHandler(handle_fee_callback,    pattern=r"^afee:"),  group=0)
     app.add_handler(CallbackQueryHandler(handle_coupon_callback, pattern=r"^acoup:"), group=0)
+    app.add_handler(CallbackQueryHandler(handle_block_callback,  pattern=r"^ablk:"),  group=0)
 
     # ── Group 0: post-delivery rating callbacks ─────────────────────────────────
     app.add_handler(CallbackQueryHandler(handle_rating_callback, pattern=r"^rate:(star|skip):"), group=0)

@@ -261,6 +261,10 @@ async def handle_chat_callback(update: Update, context) -> None:
         else:
             exit_chat(user_id)
 
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
         await query.message.reply_text("🔚 Chat ended.")
 
         if order_id and customer_id:

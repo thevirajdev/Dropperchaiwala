@@ -300,15 +300,28 @@ async def _coupon_view(update: Update, context: ContextTypes.DEFAULT_TYPE, code:
 
 
 _COUPON_STEPS = [
-    ("coupon_new_code",        "Type the coupon code (e.g. SAVE10):"),
-    ("coupon_new_type",        "Discount type — type `percent` or `amount`:"),
-    ("coupon_new_value",       "Discount value (number — % if percent, ₹ if amount):"),
-    ("coupon_new_minorder",    "Minimum order value in ₹ (type 0 for no minimum):"),
-    ("coupon_new_expiry_days", "Active for how many days from now? (type 0 for never expires):"),
-    ("coupon_new_max_per",     "Max uses per customer (type 0 for unlimited):"),
-    ("coupon_new_max_total",   "Max total uses across all customers (type 0 for unlimited):"),
+    ("coupon_new_code",          "Type the coupon code (e.g. SAVE10):"),
+    ("coupon_new_type",          "Discount type — type `percent` or `amount`:"),
+    ("coupon_new_value",         "Discount value (number — % if percent, ₹ if amount):"),
+    ("coupon_new_minorder",      "Minimum order value in ₹ (type 0 for no minimum):"),
+    ("coupon_new_expiry_amount", "Expiry — how many? (type 0 for never expires):"),
+    ("coupon_new_max_per",       "Max uses per customer (type 0 for unlimited):"),
+    ("coupon_new_max_total",     "Max total uses across all customers (type 0 for unlimited):"),
 ]
 _COUPON_STEP_INDEX = {step: i for i, (step, _) in enumerate(_COUPON_STEPS)}
+
+_COUPON_EXPIRY_STEP_IDX = 4   # index of coupon_new_expiry_amount in _COUPON_STEPS
+_COUPON_MAX_PER_STEP    = 5   # index of coupon_new_max_per (next step after expiry)
+
+
+def _coupon_expiry_unit_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Minutes", callback_data="acoup:expiry_unit:minutes"),
+         InlineKeyboardButton("Hours",   callback_data="acoup:expiry_unit:hours")],
+        [InlineKeyboardButton("Days",    callback_data="acoup:expiry_unit:days"),
+         InlineKeyboardButton("Weeks",   callback_data="acoup:expiry_unit:weeks")],
+        [InlineKeyboardButton("Months",  callback_data="acoup:expiry_unit:months")],
+    ])
 
 
 async def handle_coupon_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -346,6 +359,137 @@ async def handle_coupon_callback(update: Update, context: ContextTypes.DEFAULT_T
         await query.answer("Deleted.")
         return await _coupon_list(update, context)
 
+    if data.startswith("acoup:expiry_unit:"):
+        unit     = data.removeprefix("acoup:expiry_unit:")
+        pending  = get_pending(query.from_user.id)
+        if not pending or pending["step"] != "coupon_new_expiry_unit":
+            await query.answer("Session expired. Please start over.", show_alert=True)
+            return
+        await query.answer()
+        draft  = pending.get("draft", {})
+        amount = draft.get("expiry_amount", 1)
+        delta_map = {
+            "minutes": timedelta(minutes=amount),
+            "hours":   timedelta(hours=amount),
+            "days":    timedelta(days=amount),
+            "weeks":   timedelta(weeks=amount),
+            "months":  timedelta(days=amount * 30),
+        }
+        delta = delta_map.get(unit, timedelta(days=amount))
+        draft["active_until"] = (datetime.now() + delta).isoformat()
+        next_step, prompt = _COUPON_STEPS[_COUPON_MAX_PER_STEP]
+        set_pending(query.from_user.id, next_step, draft=draft)
+        await query.edit_message_text(prompt)
+        return
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# BLOCK USERS
+# ══════════════════════════════════════════════════════════════════════════════
+
+_BLOCK_DUR_LABELS = {
+    "1h":   "1 Hour",
+    "6h":   "6 Hours",
+    "24h":  "24 Hours",
+    "7d":   "7 Days",
+    "30d":  "30 Days",
+    "perm": "Permanent",
+}
+
+
+def _block_dur_kb(user_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("1 Hour",      callback_data=f"ablk:dur:{user_id}:1h"),
+         InlineKeyboardButton("6 Hours",     callback_data=f"ablk:dur:{user_id}:6h")],
+        [InlineKeyboardButton("24 Hours",    callback_data=f"ablk:dur:{user_id}:24h"),
+         InlineKeyboardButton("7 Days",      callback_data=f"ablk:dur:{user_id}:7d")],
+        [InlineKeyboardButton("30 Days",     callback_data=f"ablk:dur:{user_id}:30d"),
+         InlineKeyboardButton("🔒 Permanent", callback_data=f"ablk:dur:{user_id}:perm")],
+        [InlineKeyboardButton("⬅️ Cancel",   callback_data="ablk:list")],
+    ])
+
+
+async def _block_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query   = update.callback_query
+    blocked = db.get_blocked_users()
+    lines   = ["🚫 *Blocked Users*\n"]
+    buttons = []
+    if blocked:
+        for b in blocked:
+            name   = b["first_name"] or ""
+            uname  = f"@{b['username']}" if b["username"] else str(b["user_id"])
+            until  = b["blocked_until"][:10] if b["blocked_until"] else "Permanent"
+            reason = b["reason"][:25] + ("…" if len(b["reason"]) > 25 else "")
+            lines.append(f"• {name} {uname} | {until} | {reason}")
+            display = (name or uname)[:20]
+            buttons.append([InlineKeyboardButton(
+                f"🔓 Unblock {display}", callback_data=f"ablk:unblock:{b['user_id']}"
+            )])
+    else:
+        lines.append("_No blocked users._")
+    buttons.append([InlineKeyboardButton("➕ Block a User",       callback_data="ablk:add")])
+    buttons.append([InlineKeyboardButton("⬅️ Back to Dashboard", callback_data="admin:back")])
+    await query.edit_message_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(buttons),
+        parse_mode=ParseMode.MARKDOWN,
+    )
+
+
+async def handle_block_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query    = update.callback_query
+    if not _is_admin(query.from_user.id):
+        await query.answer("⛔ Unauthorised.", show_alert=True)
+        return
+    await query.answer()
+    data     = query.data
+    admin_id = query.from_user.id
+
+    if data == "ablk:list":
+        return await _block_list(update, context)
+
+    if data == "ablk:add":
+        set_pending(admin_id, "block_target_id")
+        await query.edit_message_text(
+            "🚫 *Block a User*\n\nType the user's Telegram ID (numeric):",
+            reply_markup=_back_kb("ablk:list"),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        return
+
+    if data.startswith("ablk:order:"):
+        order_id = int(data.removeprefix("ablk:order:"))
+        order    = db.get_order(order_id)
+        if not order:
+            await query.answer("Order not found.", show_alert=True)
+            return
+        uid = order["user_id"]
+        await query.message.reply_text(
+            f"🚫 *Block User {uid}?*\n\nSelect how long to block:",
+            reply_markup=_block_dur_kb(uid),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        return
+
+    if data.startswith("ablk:dur:"):
+        parts    = data.split(":")          # ["ablk", "dur", "<uid>", "<code>"]
+        uid      = int(parts[2])
+        dur_code = parts[3]
+        set_pending(admin_id, "block_reason", block_uid=uid, block_duration=dur_code)
+        await query.edit_message_text(
+            f"🚫 *Block User {uid}*\nDuration: *{_BLOCK_DUR_LABELS.get(dur_code, dur_code)}*\n\n"
+            "Type the reason for blocking:",
+            reply_markup=_back_kb("ablk:list"),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        return
+
+    if data.startswith("ablk:unblock:"):
+        uid = int(data.removeprefix("ablk:unblock:"))
+        db.unblock_user(uid)
+        await query.answer("✅ User unblocked.", show_alert=True)
+        return await _block_list(update, context)
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Pending-text dispatcher — shared MessageHandler for all admin text steps
@@ -359,6 +503,32 @@ async def handle_pending_text(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     step = pending["step"]
     text = (update.message.text or "").strip()
+
+    # ── Block user ───────────────────────────────────────────────────────────
+    if step == "block_target_id":
+        if not text.isdigit():
+            await update.message.reply_text("⚠️ Please type a valid numeric Telegram user ID.")
+            return
+        uid = int(text)
+        clear_pending(admin_id)
+        await update.message.reply_text(
+            f"🚫 *Block User {uid}*\n\nSelect how long to block:",
+            reply_markup=_block_dur_kb(uid),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        return
+
+    if step == "block_reason":
+        uid      = pending["block_uid"]
+        dur_code = pending["block_duration"]
+        db.block_user(uid, text, dur_code)
+        clear_pending(admin_id)
+        await update.message.reply_text(
+            f"✅ *User {uid} blocked* for *{_BLOCK_DUR_LABELS.get(dur_code, dur_code)}*.\n"
+            f"Reason: _{text}_",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        return
 
     # ── UPI ID change ────────────────────────────────────────────────────────
     if step == "change_upi_id":
@@ -482,14 +652,27 @@ async def handle_pending_text(update: Update, context: ContextTypes.DEFAULT_TYPE
                 return
             draft["min_order_value"] = int(text)
 
-        elif step == "coupon_new_expiry_days":
+        elif step == "coupon_new_expiry_amount":
             if not text.isdigit():
-                await update.message.reply_text("⚠️ Please type a number of days (0 for never).")
+                await update.message.reply_text("⚠️ Please type a number (0 for never expires).")
                 return
-            days = int(text)
-            draft["active_until"] = (
-                (datetime.now() + timedelta(days=days)).isoformat() if days > 0 else None
-            )
+            amount = int(text)
+            if amount == 0:
+                draft["active_until"] = None
+                # Skip to coupon_new_max_per directly (unit selection not needed)
+                next_step, prompt = _COUPON_STEPS[_COUPON_MAX_PER_STEP]
+                set_pending(admin_id, next_step, draft=draft)
+                await update.message.reply_text(prompt)
+                return
+            else:
+                draft["expiry_amount"] = amount
+                set_pending(admin_id, "coupon_new_expiry_unit", draft=draft)
+                await update.message.reply_text(
+                    f"Select the time unit for *{amount}*:",
+                    reply_markup=_coupon_expiry_unit_kb(),
+                    parse_mode=ParseMode.MARKDOWN,
+                )
+                return
 
         elif step == "coupon_new_max_per":
             if not text.isdigit():
