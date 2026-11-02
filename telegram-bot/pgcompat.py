@@ -64,6 +64,7 @@ class Connection:
     def __init__(self, conn):
         self._conn = conn
         self.row_factory = Row
+        self._returned = False
     def execute(self, sql, params=None):
         rewritten, lastrowid = _sql(sql)
         if rewritten is None:
@@ -76,12 +77,20 @@ class Connection:
                 self.execute(stmt)
     def commit(self): self._conn.commit()
     def rollback(self): self._conn.rollback()
-    def close(self): self._conn.close()
+    def close(self):
+        # Connections obtained with pool.getconn() must be returned with
+        # pool.putconn(); calling connection.close() closes the physical
+        # connection and can exhaust the pool after a few database calls.
+        if not self._returned:
+            self._returned = True
+            _get_pool().putconn(self._conn)
     def __enter__(self): return self
     def __exit__(self, exc_type, exc, tb):
-        if exc_type is None: self.commit()
-        else: self.rollback()
-        self.close()
+        try:
+            if exc_type is None: self.commit()
+            else: self.rollback()
+        finally:
+            self.close()
 
 class _EmptyCursor:
     rowcount = -1
