@@ -54,7 +54,7 @@ def exit_chat_for_order(order_id: int) -> None:
     """Clear ALL sessions linked to a given order (both sides)."""
     to_remove = [int(uid) for uid, s in get_all_state(_NAMESPACE).items() if s["order_id"] == order_id]
     for uid in to_remove:
-        _sessions.pop(uid, None)
+        delete_state(_NAMESPACE, uid)
 
 
 def get_session(user_id: int) -> dict | None:
