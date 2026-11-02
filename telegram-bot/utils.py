@@ -162,21 +162,16 @@ def format_order_row(order) -> str:
 # recent one — otherwise stale buttons (e.g. "Chat with Admin") stay clickable
 # on earlier messages in the conversation history.
 
-from state_store import get_state, set_state, delete_state
-
-_BUTTON_NAMESPACE = "customer_button_msgs"
+_customer_button_msgs: dict[int, list[tuple[int, int]]] = {}  # order_id -> [(chat_id, message_id), ...]
 
 
 def remember_customer_button_msg(order_id: int, chat_id: int, message_id: int) -> None:
-    entries = get_state(_BUTTON_NAMESPACE, order_id, [])
-    entries.append([chat_id, message_id])
-    set_state(_BUTTON_NAMESPACE, order_id, entries)
+    _customer_button_msgs.setdefault(order_id, []).append((chat_id, message_id))
 
 
 async def clear_customer_buttons(bot, order_id: int) -> None:
     """Remove the inline keyboard from every tracked button message sent to the customer."""
-    entries = get_state(_BUTTON_NAMESPACE, order_id, [])
-    delete_state(_BUTTON_NAMESPACE, order_id)
+    entries = _customer_button_msgs.pop(order_id, [])
     for chat_id, message_id in entries:
         try:
             await bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=None)

@@ -37,7 +37,6 @@ logging.basicConfig(
     format   = "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers = [
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler("bot.log", encoding="utf-8"),
     ],
 )
 logger = logging.getLogger(__name__)
@@ -141,18 +140,17 @@ async def _maybe_forward_chat(update, context):
 
 # ── Main ───────────────────────────────────────────────────────────────────────
 
-def main() -> None:
-    logger.info("Initialising database …")
-    init_db()
-
+def build_application():
+    """Build the Telegram application for webhook or local polling."""
+    from persistence import PostgresPersistence
     logger.info("Building Telegram application …")
     app = (
         Application.builder()
         .token(BOT_TOKEN)
         .post_init(post_init)
+        .persistence(PostgresPersistence())
         .build()
     )
-
     # ── Global error handler ───────────────────────────────────────────────────
     app.add_error_handler(error_handler)
 
@@ -225,6 +223,13 @@ def main() -> None:
         group=1,
     )
 
+    return app
+
+
+def main() -> None:
+    logger.info("Initialising database …")
+    init_db()
+    app = build_application()
     logger.info("Starting polling …")
     app.run_polling(drop_pending_updates=True)
 

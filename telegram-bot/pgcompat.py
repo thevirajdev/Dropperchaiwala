@@ -74,6 +74,11 @@ class Connection:
     def commit(self): self._conn.commit()
     def rollback(self): self._conn.rollback()
     def close(self): self._conn.close()
+    def __enter__(self): return self
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None: self.commit()
+        else: self.rollback()
+        self.close()
 
 class _EmptyCursor:
     rowcount = -1

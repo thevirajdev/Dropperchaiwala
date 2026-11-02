@@ -33,36 +33,34 @@ logger = logging.getLogger(__name__)
 
 # ── Session store ──────────────────────────────────────────────────────────────
 # { user_id: {"order_id": int, "partner_id": int, "role": "admin" | "customer"} }
-from state_store import get_state, set_state, delete_state, get_all_state
-
-_NAMESPACE = "chat_sessions"
+_sessions: dict[int, dict] = {}
 
 
 def enter_chat(user_id: int, order_id: int, partner_id: int, role: str) -> None:
-    set_state(_NAMESPACE, user_id, {
+    _sessions[user_id] = {
         "order_id":   order_id,
         "partner_id": partner_id,
         "role":       role,
-    })
+    }
 
 
 def exit_chat(user_id: int) -> None:
-    delete_state(_NAMESPACE, user_id)
+    _sessions.pop(user_id, None)
 
 
 def exit_chat_for_order(order_id: int) -> None:
     """Clear ALL sessions linked to a given order (both sides)."""
-    to_remove = [int(uid) for uid, s in get_all_state(_NAMESPACE).items() if s["order_id"] == order_id]
+    to_remove = [uid for uid, s in _sessions.items() if s["order_id"] == order_id]
     for uid in to_remove:
         _sessions.pop(uid, None)
 
 
 def get_session(user_id: int) -> dict | None:
-    return get_state(_NAMESPACE, user_id)
+    return _sessions.get(user_id)
 
 
 def is_in_chat(user_id: int) -> bool:
-    return get_state(_NAMESPACE, user_id) is not None
+    return user_id in _sessions
 
 
 # ── Reply-button helpers ───────────────────────────────────────────────────────

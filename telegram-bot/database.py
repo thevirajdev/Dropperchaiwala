@@ -40,7 +40,7 @@ def init_db() -> None:
     with get_conn() as conn:
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS users (
-                user_id      INTEGER PRIMARY KEY,
+                user_id      BIGINT PRIMARY KEY,
                 username     TEXT,
                 first_name   TEXT,
                 last_name    TEXT,
@@ -50,7 +50,7 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS orders (
                 id             INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id        INTEGER NOT NULL,
+                user_id        BIGINT NOT NULL,
                 item_key       TEXT    NOT NULL,
                 item_name      TEXT    NOT NULL,
                 quantity       INTEGER NOT NULL,
@@ -122,7 +122,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS coupon_usage (
                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
                 code       TEXT    NOT NULL,
-                user_id    INTEGER NOT NULL,
+                user_id    BIGINT NOT NULL,
                 used_count INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(code, user_id)
             );
@@ -134,6 +134,11 @@ def init_db() -> None:
                 comment    TEXT    DEFAULT '',
                 created_at TEXT    DEFAULT (datetime('now','localtime')),
                 FOREIGN KEY (order_id) REFERENCES orders(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS telegram_updates (
+                update_id BIGINT PRIMARY KEY,
+                processed_at TIMESTAMPTZ
             );
 
             CREATE TABLE IF NOT EXISTS bot_state (

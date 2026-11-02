@@ -43,9 +43,7 @@ def generate_upi_qr(upi_id: str, amount: int, order_id: int) -> BytesIO | None:
 
 # ── Send payment request ───────────────────────────────────────────────────────
 
-from state_store import get_state, set_state, delete_state
-
-_PHOTO_NAMESPACE = "photo_orders"
+_PHOTO_ORDERS: set[int] = set()   # tracks which orders got a photo (QR) vs text
 
 
 async def send_payment_request(
@@ -99,7 +97,7 @@ async def send_payment_request(
                 reply_markup = keyboard,
                 parse_mode   = "Markdown",
             )
-            set_state(_PHOTO_NAMESPACE, order_id, True)
+            _PHOTO_ORDERS.add(order_id)
         else:
             sent = await context.bot.send_message(
                 chat_id      = customer_id,
@@ -138,7 +136,7 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
 
     db.set_payment_method(order_id, method)
 
-    is_photo = bool(get_state(_PHOTO_NAMESPACE, order_id, False))
+    is_photo = order_id in _PHOTO_ORDERS
 
     if method == "upi":
         ack_text = (
@@ -179,7 +177,7 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         await query.message.reply_text(ack_text, parse_mode="Markdown")
 
     # Remove from tracking set
-    delete_state(_PHOTO_NAMESPACE, order_id)
+    _PHOTO_ORDERS.discard(order_id)
 
     # Notify admin
     try:

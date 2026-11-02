@@ -9,22 +9,20 @@ pending step in memory, and admin_extras.py's MessageHandler only fires when
 a step is pending — so it never intercepts messages meant for anything else.
 """
 
-from state_store import get_state, set_state, delete_state
-
-_NAMESPACE = "admin_pending"
+_pending: dict[int, dict] = {}  # admin_id -> {"step": str, **extra}
 
 
 def set_pending(admin_id: int, step: str, **extra) -> None:
-    set_state(_NAMESPACE, admin_id, {"step": step, **extra})
+    _pending[admin_id] = {"step": step, **extra}
 
 
 def get_pending(admin_id: int) -> dict | None:
-    return get_state(_NAMESPACE, admin_id)
+    return _pending.get(admin_id)
 
 
 def clear_pending(admin_id: int) -> None:
-    delete_state(_NAMESPACE, admin_id)
+    _pending.pop(admin_id, None)
 
 
 def has_pending(admin_id: int) -> bool:
-    return get_state(_NAMESPACE, admin_id) is not None
+    return admin_id in _pending

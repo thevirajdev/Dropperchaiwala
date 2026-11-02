@@ -940,5 +940,5 @@ def build_user_conversation() -> ConversationHandler:
         allow_reentry=True,
         per_message=False,
         name="user_ordering",
-        persistent=False,
+        persistent=True,
     )
