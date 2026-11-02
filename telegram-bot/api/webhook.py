@@ -7,6 +7,7 @@ import asyncio
 import hmac
 import logging
 import os
+from time import perf_counter
 
 from fastapi import FastAPI, HTTPException, Request
 from telegram import Update
@@ -35,12 +36,18 @@ async def _get_application():
         return _application
     async with _application_lock:
         if _application is None:
-            logger.info("Cold start: initializing Telegram application")
+            started = perf_counter()
+            logger.warning("Bot cold start: initializing application")
             instance = build_application()
             await instance.initialize()
+            # Application.initialize() does NOT invoke PTB's post_init hook.
+            # Vercel calls process_update directly instead of run_polling().
+            # Register scoped /admin command explicitly on each cold instance.
+            if instance.post_init:
+                await instance.post_init(instance)
             await instance.start()
             _application = instance
-            logger.info("Telegram application ready")
+            logger.warning("Bot application ready in %.0f ms", (perf_counter() - started) * 1000)
     return _application
 
 
@@ -52,6 +59,8 @@ async def health():
 @app.post("/")
 async def telegram_webhook(request: Request):
     global _db_initialized
+    request_started = perf_counter()
+    stage = request_started
 
     secret = os.environ.get("WEBHOOK_SECRET", "")
     supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
@@ -66,13 +75,13 @@ async def telegram_webhook(request: Request):
     if not isinstance(update_id, int):
         raise HTTPException(status_code=400, detail="Invalid Telegram update")
 
-    # ConversationHandler requires updates to be processed sequentially.
-    # This also prevents concurrent warm requests from racing persistence.
     async with _update_lock:
         try:
             if not _db_initialized:
                 init_db()
                 _db_initialized = True
+            db_init_ms = (perf_counter() - stage) * 1000
+            stage = perf_counter()
 
             with connect() as conn:
                 inserted = conn.execute(
@@ -83,10 +92,16 @@ async def telegram_webhook(request: Request):
                 if not inserted:
                     return {"ok": True, "duplicate": True}
 
+            dedupe_ms = (perf_counter() - stage) * 1000
+            stage = perf_counter()
+
             application = await _get_application()
             update = Update.de_json(payload, application.bot)
             await application.process_update(update)
             await application.update_persistence()
+
+            handler_ms = (perf_counter() - stage) * 1000
+            stage = perf_counter()
 
             with connect() as conn:
                 conn.execute(
@@ -94,6 +109,14 @@ async def telegram_webhook(request: Request):
                     "WHERE update_id=%s",
                     (update_id,),
                 )
+
+            total_ms = (perf_counter() - request_started) * 1000
+            logger.warning(
+                "Update %s timings: db_init=%.0fms dedupe=%.0fms handler=%.0fms "
+                "finalize=%.0fms total=%.0fms",
+                update_id, db_init_ms, dedupe_ms, handler_ms,
+                (perf_counter() - stage) * 1000, total_ms,
+            )
             return {"ok": True}
         except Exception:
             try:
