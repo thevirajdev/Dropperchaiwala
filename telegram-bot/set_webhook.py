@@ -11,7 +11,7 @@ async def main():
     await bot.initialize()
     try:
         result = await bot.set_webhook(
-            url=base_url + "/api/webhook",
+            url=base_url,
             secret_token=secret,
             allowed_updates=Update.ALL_TYPES,
             drop_pending_updates=False,
