@@ -8,8 +8,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # ── Bot credentials ────────────────────────────────────────────────────────────
-BOT_TOKEN: str = os.environ["BOT_TOKEN"]
-ADMIN_ID: int  = int(os.environ["ADMIN_ID"])
+BOT_TOKEN: str = os.environ.get("BOT_TOKEN", "")
+ADMIN_ID: int  = int(os.environ.get("ADMIN_ID", "0"))
 
 # ── UPI Payment ────────────────────────────────────────────────────────────────
 # Set UPI_ID in Replit Secrets (e.g. yourname@upi or phone@paytm).

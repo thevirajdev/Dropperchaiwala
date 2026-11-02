@@ -22,6 +22,9 @@ async def telegram_webhook(request: Request):
     if not secret or not hmac.compare_digest(secret, supplied):
         raise HTTPException(status_code=403, detail="Forbidden")
 
+    if not os.environ.get("BOT_TOKEN") or not os.environ.get("ADMIN_ID"):
+        raise HTTPException(status_code=503, detail="Bot credentials are not configured")
+
     payload = await request.json()
     update_id = payload.get("update_id")
     if not isinstance(update_id, int):
