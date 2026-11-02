@@ -412,7 +412,7 @@ def get_today_stats() -> dict:
               FROM order_items oi
               JOIN orders o ON oi.order_id = o.id
              WHERE date(o.created_at) = ?
-             GROUP BY oi.item_key
+             GROUP BY oi.item_key, oi.item_name
              ORDER BY qty DESC
              LIMIT 1
         """, (today,)).fetchone()
@@ -447,7 +447,7 @@ def get_all_time_stats() -> dict:
             SELECT oi.item_name, SUM(oi.quantity) AS qty
               FROM order_items oi
               JOIN orders o ON oi.order_id = o.id
-             GROUP BY oi.item_key
+             GROUP BY oi.item_key, oi.item_name
              ORDER BY qty DESC
              LIMIT 1
         """).fetchone()
