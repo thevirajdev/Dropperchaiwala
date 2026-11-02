@@ -3,7 +3,7 @@ import hmac
 import logging
 import os
 from fastapi import FastAPI, Request, HTTPException
-from telegram import Bot, Update
+from telegram import Update
 from bot import build_application
 from database import init_db
 from pgcompat import connect
@@ -15,28 +15,6 @@ app = FastAPI()
 async def health():
     return {"ok": True, "service": "dropperchaiwala-webhook"}
 
-
-@app.post("/setup-webhook")
-async def setup_webhook(request: Request):
-    secret = os.environ.get("WEBHOOK_SECRET", "")
-    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-    if not secret or not hmac.compare_digest(secret, supplied):
-        raise HTTPException(status_code=403, detail="Forbidden")
-    base_url = os.environ.get("WEBHOOK_URL", "").rstrip("/")
-    if not base_url:
-        raise HTTPException(status_code=503, detail="WEBHOOK_URL is not configured")
-    bot = Bot(os.environ["BOT_TOKEN"])
-    await bot.initialize()
-    try:
-        result = await bot.set_webhook(
-            url=base_url,
-            secret_token=secret,
-            allowed_updates=Update.ALL_TYPES,
-            drop_pending_updates=False,
-        )
-        return {"ok": bool(result), "url": base_url}
-    finally:
-        await bot.shutdown()
 
 @app.post("/")
 async def telegram_webhook(request: Request):
