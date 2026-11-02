@@ -78,7 +78,7 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS favorites (
                 id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id   INTEGER NOT NULL,
+                user_id   BIGINT NOT NULL,
                 item_key  TEXT    NOT NULL,
                 item_name TEXT    NOT NULL,
                 UNIQUE(user_id, item_key),
@@ -129,7 +129,7 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS ratings (
                 order_id   INTEGER PRIMARY KEY,
-                user_id    INTEGER NOT NULL,
+                user_id    BIGINT NOT NULL,
                 stars      INTEGER NOT NULL,
                 comment    TEXT    DEFAULT '',
                 created_at TEXT    DEFAULT (datetime('now','localtime')),
@@ -150,7 +150,7 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS blocked_users (
-                user_id       INTEGER PRIMARY KEY,
+                user_id       BIGINT PRIMARY KEY,
                 reason        TEXT    NOT NULL DEFAULT '',
                 blocked_until TEXT,
                 blocked_at    TEXT    DEFAULT (datetime('now','localtime'))

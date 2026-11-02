@@ -31,7 +31,7 @@ class Cursor:
 def _normalise(row):
     if row is None:
         return None
-    return {k: (v.isoformat(sep=" ") if hasattr(v, "isoformat") and v.__class__.__name__ in ("datetime", "date") else v) for k, v in row.items()}
+    return {k: (v.isoformat(sep=" ") if v.__class__.__name__ == "datetime" else v.isoformat() if v.__class__.__name__ == "date" else v) for k, v in row.items()}
 
 def _sql(sql):
     s = sql.strip()
