@@ -3,6 +3,8 @@ import os
 import re
 import psycopg
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+from threading import Lock
 
 Row = dict
 IntegrityError = psycopg.IntegrityError
@@ -86,9 +88,30 @@ class _EmptyCursor:
     def fetchone(self): return None
     def fetchall(self): return []
 
+# Reuse PostgreSQL connections across warm Vercel invocations. Opening a fresh
+# TLS connection for every small query was adding ~1.7-1.8s to each webhook.
+_pool = None
+_pool_lock = Lock()
+
+def _get_pool():
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                url = os.environ.get("DATABASE_URL")
+                if not url:
+                    raise RuntimeError("DATABASE_URL is required for Neon PostgreSQL")
+                _pool = ConnectionPool(
+                    conninfo=url,
+                    min_size=0,
+                    max_size=4,
+                    timeout=6,
+                    kwargs={"row_factory": dict_row, "connect_timeout": 5},
+                    name="dropper-webhook",
+                )
+    return _pool
+
 def connect(*args, **kwargs):
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        raise RuntimeError("DATABASE_URL is required for Neon PostgreSQL")
-    conn = psycopg.connect(url, row_factory=dict_row, connect_timeout=10)
-    return Connection(conn)
+    # PooledConnection.close() returns the connection to the pool; the existing
+    # Connection context manager can therefore keep its commit/rollback logic.
+    return Connection(_get_pool().getconn())
