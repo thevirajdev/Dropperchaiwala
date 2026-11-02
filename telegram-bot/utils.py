@@ -3,7 +3,6 @@ utils.py — Shared formatting and validation helpers.
 """
 
 import re
-import sqlite3
 
 from config import ROOM_NUMBER_PATTERN
 
