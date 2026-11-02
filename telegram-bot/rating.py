@@ -26,11 +26,13 @@ from utils import escape_md
 logger = logging.getLogger(__name__)
 
 # user_id -> order_id currently awaiting a free-text comment
-_pending_comment: dict[int, int] = {}
+from state_store import get_state, set_state, delete_state
+
+_PENDING_NAMESPACE = "rating_pending"
 
 
 def has_pending_comment(user_id: int) -> bool:
-    return user_id in _pending_comment
+    return get_state(_PENDING_NAMESPACE, user_id) is not None
 
 
 def _stars_kb(order_id: int) -> InlineKeyboardMarkup:
@@ -73,7 +75,7 @@ async def handle_rating_callback(update: Update, context: ContextTypes.DEFAULT_T
     if parts[1] == "star":
         stars = int(parts[3])
         db.add_rating(order_id, user_id, stars)
-        _pending_comment[user_id] = order_id
+        set_state(_PENDING_NAMESPACE, user_id, order_id)
         await query.answer("Thanks for rating! 🙏")
         await query.edit_message_text(
             f"{'⭐' * stars} — thanks for rating order #{order_id}!\n\n"
@@ -85,7 +87,7 @@ async def handle_rating_callback(update: Update, context: ContextTypes.DEFAULT_T
         return
 
     if parts[1] == "skip":
-        _pending_comment.pop(user_id, None)
+        get_state(_PENDING_NAMESPACE, user_id) and delete_state(_PENDING_NAMESPACE, user_id)
         await query.answer()
         await query.edit_message_text(query.message.text + "\n\n✅ Done — thanks again!")
         return
@@ -94,7 +96,9 @@ async def handle_rating_callback(update: Update, context: ContextTypes.DEFAULT_T
 async def handle_rating_comment_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Registered only for users with a pending rating comment step (see bot.py)."""
     user_id = update.effective_user.id
-    order_id = _pending_comment.pop(user_id, None)
+    order_id = get_state(_PENDING_NAMESPACE, user_id)
+    if order_id is not None:
+        delete_state(_PENDING_NAMESPACE, user_id)
     if order_id is None:
         return
     comment = (update.message.text or "").strip()

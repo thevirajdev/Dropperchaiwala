@@ -3,7 +3,7 @@ database.py — SQLite database layer for DROPPER Chai Wala.
 All tables are created automatically on first run.
 """
 
-import sqlite3
+import pgcompat as sqlite3
 import logging
 from contextlib import contextmanager
 from datetime import date
@@ -134,6 +134,14 @@ def init_db() -> None:
                 comment    TEXT    DEFAULT '',
                 created_at TEXT    DEFAULT (datetime('now','localtime')),
                 FOREIGN KEY (order_id) REFERENCES orders(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS bot_state (
+                namespace TEXT NOT NULL,
+                state_key TEXT NOT NULL,
+                value JSONB NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (namespace, state_key)
             );
 
             CREATE TABLE IF NOT EXISTS blocked_users (
