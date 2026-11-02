@@ -41,6 +41,7 @@ def _sql(sql):
     s = re.sub(r"\bTEXT\s+DEFAULT\s+\(datetime\('now','localtime'\)\)", "TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP", s, flags=re.I)
     s = re.sub(r"datetime\('now','localtime'\)", "CURRENT_TIMESTAMP", s, flags=re.I)
     s = re.sub(r"\bdate\(([^()]+)\)", r"(\1::date)", s, flags=re.I)
+    s = re.sub(r"\bALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+", r"ALTER TABLE \1 ADD COLUMN IF NOT EXISTS ", s, flags=re.I)
     s = re.sub(r"\browid\b", "item_key", s, flags=re.I)
     lastrowid = bool(re.match(r"INSERT\s+INTO\s+(orders|extra_fees)\b", s, re.I))
     if re.match(r"INSERT\s+OR\s+IGNORE\s+INTO\b", s, re.I):
